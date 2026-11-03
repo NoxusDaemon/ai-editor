@@ -243,6 +243,27 @@ describe('runFlow', () => {
     expect(result.status).toBe('done')
   })
 
+  it('searches knowledge for the segment’s own question when the query comes out empty', async () => {
+    const s = start()
+    const docs = createNode('knowledge', {
+      key: 'docs',
+      title: 'Docs',
+      instructions: '',
+      chunkSize: 50,
+      chunkOverlap: 0,
+      topK: 1,
+      documents: [{ id: 'd', name: 'Parts', text: 'Sprockets drive the chain on every bike we sell.\n\nPulleys lift heavy loads with ropes in the shop.' }]
+    })
+    const ask = segment('ask', 'How do pulleys help?')
+    const model = scriptedModel()
+
+    // No run input, so {{input}}, the default query, is empty.
+    const result = await run(flowOf([s, docs, ask], [[s, 'out', ask], [docs, 'ctx', ask]]), model, '')
+
+    expect(model.calls[0]!.messages[0]!.content).toBe('[1] Parts (part 2)\nPulleys lift heavy loads with ropes in the shop.')
+    expect(result.steps.at(-1)!.hits!.map(hit => hit.text)).toEqual(['Pulleys lift heavy loads with ropes in the shop.'])
+  })
+
   it('writes outputs to store memories and returns them to keep', async () => {
     const s = start()
     const facts = createNode('memory', { key: 'facts', title: 'Facts', memory: 'store', entries: ['Likes tea'], limit: 5 })

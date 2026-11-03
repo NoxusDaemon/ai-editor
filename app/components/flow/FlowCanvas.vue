@@ -187,7 +187,14 @@ function zoomToGroup(groupId: string) {
 
 provide(FLOW_CONTEXT, { sessionId, detail, runStates, recalls, issues, open, zoomToGroup })
 
-function isValidConnection(connection: Connection) {
+/**
+ * Vue Flow asks this for connections being dragged, and again for every edge it
+ * is given. Edges already in the flow were checked when they were made, and
+ * must pass: the rules refuse a second connection between the same memory and
+ * segment, which would otherwise hide the first.
+ */
+function isValidConnection(connection: Connection | Edge) {
+  if ('id' in connection && flow.value.edges.some(edge => edge.id === connection.id)) return true
   return canConnect(flow.value, { ...connection, sourceHandle: connection.sourceHandle ?? 'out' })
 }
 

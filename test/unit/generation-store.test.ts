@@ -1,5 +1,5 @@
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createConversationFlow } from '~/lib/flow/templates'
 import { createBlock, createSession, type MessageBlock } from '~/lib/workspace'
 import type { GenerateRequest } from '~/services/llm'
@@ -63,6 +63,36 @@ describe('generation store', () => {
     expect(llm.generate).toHaveBeenCalledWith(expect.objectContaining({
       messages: [{ role: 'system', content: 'Be brief.\n\nTalking to Ada.' }, { role: 'user', content: 'Greet ADA' }]
     }))
+  })
+
+  it('gives Send the memory and knowledge the segment gets in a run', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    workspace.updateMessage(session.id, segment.id, messages().find(m => m.role === 'user')!.id, { content: 'What is a sprocket?' })
+    const notes = workspace.addNode(session.id, 'memory', { x: 0, y: 300 })!
+    workspace.updateNode(session.id, notes.id, { title: 'Definitions', content: 'A sprocket is a toothed wheel.' })
+    const docs = workspace.addNode(session.id, 'knowledge', { x: 300, y: 300 })!
+    workspace.updateNode(session.id, docs.id, {
+      title: 'Handbook',
+      placement: 'message',
+      instructions: 'Use these passages.',
+      documents: [{ id: 'd', name: 'Parts', text: 'Sprockets drive the chain on every bike we sell.\n\nPulleys lift heavy loads with ropes in the shop.' }],
+      chunkSize: 50,
+      chunkOverlap: 0,
+      topK: 1
+    })
+    workspace.connect(session.id, { source: notes.id, sourceHandle: 'ctx', target: segment.id })
+    workspace.connect(session.id, { source: docs.id, sourceHandle: 'ctx', target: segment.id })
+
+    await generation.send(session.id, segment.id)
+
+    // The run input is empty, so the knowledge search uses the question instead.
+    expect(llm.generate).toHaveBeenCalledWith(expect.objectContaining({
+      messages: [
+        { role: 'system', content: '## Definitions\nA sprocket is a toothed wheel.' },
+        { role: 'user', content: 'Use these passages.\n\n[1] Parts\nSprockets drive the chain on every bike we sell.\n\nWhat is a sprocket?' }
+      ]
+    }))
+    expect(generation.runs[segment.id]!.recalled!.map(item => [item.title, item.placement])).toEqual([['Definitions', 'system'], ['Handbook', 'message']])
   })
 
   it('refuses to send a placeholder it cannot fill in', async () => {
@@ -140,6 +170,7 @@ describe('generation store', () => {
 
     const sending = generation.send(session.id, segment.id)
     expect(generation.isRunning(segment.id)).toBe(true)
+    await vi.waitFor(() => expect(llm.generate).toHaveBeenCalled())
     generation.toggle(session.id, segment.id)
     await sending
 
@@ -151,6 +182,7 @@ describe('generation store', () => {
     const { llm, generation, session, segment, messages } = setup()
     llm.generate.mockImplementationOnce(streamUntilAborted(['Once upon', ' a time ']))
     const sending = generation.send(session.id, segment.id)
+    await vi.waitFor(() => expect(llm.generate).toHaveBeenCalled())
     generation.stop(segment.id)
     await sending
     const count = messages().length
@@ -211,6 +243,7 @@ describe('generation store', () => {
     })
 
     const sending = generation.send(session.id, segment.id)
+    await vi.waitFor(() => expect(llm.generate).toHaveBeenCalled())
     workspace.addSession()
     workspace.closeSession(session.id)
     await sending

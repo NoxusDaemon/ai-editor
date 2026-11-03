@@ -73,6 +73,7 @@ const props = defineProps<{
 
 const workspace = useWorkspaceStore()
 const flowRun = useFlowRunStore()
+const generation = useGenerationStore()
 const view = useFlowViewStore()
 
 /** What a source holds now, before a run fills in its placeholders or searches. */
@@ -101,16 +102,23 @@ function preview(node: ContextNode): { note: string, text: string } {
   }
 }
 
+/** What the segment recalled most recently: in a run, or with its own Send. */
+const latest = computed(() => {
+  const step = flowRun.nodeStates(props.sessionId).get(props.segment.id)?.step
+  const send = generation.runs[props.segment.id]
+  if (send?.recalled && (!step?.recalled || send.startedAt >= step.startedAt)) return { items: send.recalled, when: 'the last Send' }
+  return step?.recalled ? { items: step.recalled, when: 'the last run' } : undefined
+})
+
 const sources = computed(() => {
   const flow = workspace.findFlow(props.sessionId)
   if (!flow) return []
-  const lastRun = flowRun.nodeStates(props.sessionId).get(props.segment.id)?.step.recalled
   return contextSources(flow, props.segment)
     .filter(node => node.placement === props.placement)
     .map((node) => {
-      const recalled: RecalledContext | undefined = lastRun?.find(item => item.nodeId === node.id)
+      const recalled: RecalledContext | undefined = latest.value?.items.find(item => item.nodeId === node.id)
       if (recalled) {
-        return { node, recalled, note: recalled.text ? 'Recalled in the last run:' : 'Nothing to recall in the last run.', text: recalled.text }
+        return { node, recalled, note: recalled.text ? `Recalled in ${latest.value!.when}:` : `Nothing to recall in ${latest.value!.when}.`, text: recalled.text }
       }
       return { node, recalled, ...preview(node) }
     })

@@ -23,11 +23,12 @@
  * Side effects (the model, embeddings, asking the user) come in through
  * `RunDeps`, so the engine has no I/O of its own and is fully unit-tested.
  */
-import { isMessage, type ChatMessage, type GenerateStats, type MessageRole } from '../blocks'
+import { isMessage, type ChatMessage, type GenerateStats } from '../blocks'
+import { gatherContext, memoryText, type RecalledContext } from './context'
 import { evaluate, formatValue, truthy } from './expression'
-import { branchLabel, branchNames, contextSources, findNode, joinOf, nextEdge, resolveSettings, type ResolvedSettings } from './graph'
+import { branchLabel, branchNames, findNode, joinOf, nextEdge, resolveSettings, type ResolvedSettings } from './graph'
 import { extractJson, parseSchema, validateJson } from './json-schema'
-import { buildChunks, formatContext, searchChunks, terms, bm25, type Chunk, type RetrievalHit } from './retrieval'
+import type { Chunk, RetrievalHit } from './retrieval'
 import { renderTemplate, renderValue } from './template'
 import type {
   AskNode,
@@ -37,12 +38,9 @@ import type {
   FlowEdge,
   FlowNode,
   JoinNode,
-  KnowledgeNode,
   LoopNode,
-  MemoryNode,
   NodeKind,
   ParallelNode,
-  Placement,
   SegmentNode,
   SetNode
 } from './types'
@@ -99,15 +97,7 @@ export interface NodeResult {
 
 export type StepStatus = 'running' | 'done' | 'error' | 'stopped'
 
-/** Memory or knowledge put into a segment's prompt. */
-export interface RecalledContext {
-  nodeId: string
-  kind: 'memory' | 'knowledge'
-  title: string
-  placement: Placement
-  /** Exactly what went into the prompt; empty when there was nothing to recall. */
-  text: string
-}
+export { formatTranscript, type RecalledContext } from './context'
 
 /** One node run: what went in, what came out. Shown in the run panel. */
 export interface RunStep {
@@ -223,11 +213,6 @@ export function normalizeMessages(messages: readonly ChatMessage[]): ChatMessage
   return merged
 }
 
-const ROLE_NAMES: Record<MessageRole, string> = { system: 'System', user: 'User', assistant: 'Assistant' }
-
-export const formatTranscript = (messages: readonly ChatMessage[]): string =>
-  messages.map(m => `${ROLE_NAMES[m.role]}: ${m.content}`).join('\n\n')
-
 export function schemaInstructions(schema: object): string {
   return `Reply with only a JSON value that matches this JSON Schema, with no other text:\n\`\`\`json\n${JSON.stringify(schema, null, 2)}\n\`\`\``
 }
@@ -276,12 +261,6 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
     if (f.signal.aborted) throw new StoppedError('Stopped')
   }
 
-  function memoryText(f: Frame, node: MemoryNode): string {
-    if (node.memory === 'notes') return node.content
-    if (node.memory === 'buffer') return formatTranscript(f.transcript.slice(-Math.max(1, node.window)))
-    return (f.memory.get(node.id) ?? []).slice(-Math.max(1, node.limit)).map(entry => `- ${entry}`).join('\n')
-  }
-
   function writeMemory(f: Frame, id: string, entry: string) {
     const entries = f.memory.get(id)
     if (!entries) return
@@ -295,7 +274,7 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
     const state = top ? f.loops.get(top) : undefined
     const loopNode = top ? findNode(flow, top) as LoopNode | undefined : undefined
     const memoryScope: Record<string, string> = {}
-    for (const node of flow.nodes) if (node.kind === 'memory') memoryScope[node.key] = memoryText(f, node)
+    for (const node of flow.nodes) if (node.kind === 'memory') memoryScope[node.key] = memoryText(node, f.memory.get(node.id) ?? [], f.transcript)
     return {
       input,
       vars: f.vars,
@@ -359,51 +338,6 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
     return texts.map(text => vectorCache.get(`${modelKey}\u0000${text}`)!)
   }
 
-  async function retrieve(f: Frame, node: KnowledgeNode, s: Record<string, unknown>, hits: RetrievalHit[]): Promise<string> {
-    const query = renderTemplate(node.query || '{{input}}', s).trim()
-    let chunks = chunkCache.get(node.id)
-    if (!chunks) {
-      chunks = buildChunks(node.documents, node.chunkSize, node.chunkOverlap)
-      chunkCache.set(node.id, chunks)
-    }
-    if (node.search !== 'keyword' && !node.embeddingModel.trim()) {
-      throw new FlowError(`"${label(node)}" uses ${node.search} search but has no embedding model.`)
-    }
-    const found = await searchChunks(chunks, query, {
-      mode: node.search,
-      topK: node.topK,
-      minScore: node.minScore,
-      diversify: node.diversify,
-      embed: texts => embedTexts(f, node.embeddingModel.trim(), texts)
-    })
-    hits.push(...found.map(hit => ({ ...hit, source: `${label(node)} › ${hit.source}` })))
-    return formatContext(found, renderTemplate(node.instructions, s))
-  }
-
-  function recall(f: Frame, node: MemoryNode, s: Record<string, unknown>): string {
-    let body: string
-    if (node.memory === 'notes') {
-      body = renderTemplate(node.content, s)
-    } else if (node.memory === 'buffer') {
-      body = memoryText(f, node)
-    } else {
-      const entries = f.memory.get(node.id) ?? []
-      const limit = Math.max(1, node.limit)
-      let chosen = entries.slice(-limit)
-      if (node.recall === 'relevant' && entries.length > limit) {
-        const scores = bm25(terms(renderTemplate(node.query || '{{input}}', s)), entries.map(entry => terms(entry)))
-        chosen = scores
-          .map((score, index) => ({ score, index }))
-          .sort((a, b) => b.score - a.score || b.index - a.index)
-          .slice(0, limit)
-          .sort((a, b) => a.index - b.index)
-          .map(({ index }) => entries[index]!)
-      }
-      body = chosen.map(entry => `- ${entry}`).join('\n')
-    }
-    return body.trim() ? `## ${label(node)}\n${body.trim()}` : ''
-  }
-
   function history(f: Frame, settings: ResolvedSettings): ChatMessage[] {
     const messages = f.transcript.map(({ role, content }) => ({ role, content }))
     if (settings.context === 'isolated') return []
@@ -414,22 +348,25 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
   async function runSegment(f: Frame, node: SegmentNode, step: RunStep): Promise<string> {
     const settings = resolveSettings(flow, model, node)
     const s = scope(f)
-    const system = settings.system.map(text => renderTemplate(text, s))
-    const injected: ChatMessage[] = []
-    const hits: RetrievalHit[] = []
-    const recalled: RecalledContext[] = []
-    for (const source of contextSources(flow, node)) {
-      const text = source.kind === 'memory' ? recall(f, source, s) : await retrieve(f, source, s, hits)
-      throwIfStopped(f)
-      recalled.push({ nodeId: source.id, kind: source.kind, title: label(source), placement: source.placement, text })
-      if (!text) continue
-      if (source.placement === 'system') system.push(text)
-      else injected.push({ role: 'user', content: text })
-    }
-
     const own = node.blocks.filter(isMessage).map(block => ({ role: block.role, content: renderTemplate(block.content, s) }))
-    system.push(...own.filter(m => m.role === 'system').map(m => m.content))
     const turns = normalizeMessages(own.filter(m => m.role !== 'system'))
+    const { system: recalledSystem, messages: injected, recalled, hits } = await gatherContext({
+      flow,
+      segment: node,
+      scope: s,
+      entries: f.memory,
+      transcript: f.transcript,
+      // Searched for when a query is empty: the question this segment asks, or the latest one in the conversation.
+      question: (turns.findLast(m => m.role === 'user') ?? f.transcript.findLast(m => m.role === 'user'))?.content ?? '',
+      embed: (embeddingModel, texts) => embedTexts(f, embeddingModel, texts),
+      chunks: chunkCache
+    })
+    throwIfStopped(f)
+    const system = [
+      ...settings.system.map(text => renderTemplate(text, s)),
+      ...recalledSystem,
+      ...own.filter(m => m.role === 'system').map(m => m.content)
+    ]
 
     let schema: Record<string, unknown> | null = null
     if (node.schema.trim()) {

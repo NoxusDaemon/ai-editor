@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { createBatcher, STREAM_FLUSH_MS } from '~/lib/batch'
+import { gatherContext, memoryText, type RecalledContext } from '~/lib/flow/context'
 import { normalizeMessages } from '~/lib/flow/engine'
 import { resolveSettings } from '~/lib/flow/graph'
 import { renderTemplate } from '~/lib/flow/template'
@@ -23,13 +24,16 @@ export interface GenerationRun {
   finishedAt?: number
   stats?: GenerateStats
   error?: string
+  /** Memory and knowledge put into the prompt. */
+  recalled?: RecalledContext[]
 }
 
 /**
  * The segment playground: streams a reply into a segment's blocks, as the
- * classic editor did, with the model, sampling settings and system prompts the
- * segment inherits. Placeholders are filled in from the Start node's input and
- * the flow's last run. Also owns the model lists. Running whole flows is `flowRun`.
+ * classic editor did, with what a run would give it: the model, sampling
+ * settings and system prompts it inherits, and its memory and knowledge.
+ * Placeholders are filled in from the Start node's input and the flow's last
+ * run. Also owns the model lists. Running whole flows is `flowRun`.
  */
 export const useGenerationStore = defineStore('generation', () => {
   const workspace = useWorkspaceStore()
@@ -82,25 +86,27 @@ export const useGenerationStore = defineStore('generation', () => {
       return
     }
 
-    const { model, temperature, maxTokens, system } = resolveSettings(session.flow, session.model, segment)
-    // What a run would have at this point: the input, and the variables and outputs of the last run.
+    const flow = session.flow
+    const { model, temperature, maxTokens, system } = resolveSettings(flow, session.model, segment)
+    // What a run would have at this point: the input, and the variables, outputs and conversation of the last run.
     const last = flowRun.runs[sessionId]?.state
+    const transcript = last?.transcript ?? []
+    const entries = new Map(flow.nodes.flatMap(node => node.kind === 'memory' && node.memory === 'store' ? [[node.id, node.entries] as const] : []))
     const scope = {
-      input: session.flow.nodes.find((node): node is StartNode => node.kind === 'start')?.input ?? '',
+      input: flow.nodes.find((node): node is StartNode => node.kind === 'start')?.input ?? '',
       vars: last?.vars ?? {},
       nodes: last?.nodes ?? {},
       last: null,
       error: null,
-      memory: {},
+      memory: Object.fromEntries(flow.nodes.flatMap(node => node.kind === 'memory' ? [[node.key, memoryText(node, entries.get(node.id) ?? [], transcript)]] : [])),
       loop: null,
       branch: null
     }
-    let messages: ChatMessage[]
+    let inherited: string[]
+    let own: ChatMessage[]
     try {
-      messages = normalizeMessages([
-        ...system.map(content => ({ role: 'system' as const, content: renderTemplate(content, scope) })),
-        ...plan.messages.map(message => ({ ...message, content: renderTemplate(message.content, scope) }))
-      ])
+      inherited = system.map(content => renderTemplate(content, scope))
+      own = plan.messages.map(message => ({ ...message, content: renderTemplate(message.content, scope) }))
     } catch (error) {
       dialogs.notify({ title: 'Could not fill in the placeholders', description: errorMessage(error), color: 'error' })
       return
@@ -129,6 +135,24 @@ export const useGenerationStore = defineStore('generation', () => {
     }, STREAM_FLUSH_MS)
 
     try {
+      // Memory and knowledge go in where a run would put them.
+      const context = await gatherContext({
+        flow,
+        segment,
+        scope,
+        entries,
+        transcript,
+        question: own.findLast(message => message.role === 'user')?.content ?? '',
+        embed: (embeddingModel, texts) => flowRun.embed(embeddingModel, texts, controller.signal)
+      })
+      controller.signal.throwIfAborted()
+      run.recalled = context.recalled
+      const systemPrompt = [...inherited, ...context.system, ...own.filter(message => message.role === 'system').map(message => message.content)]
+      const messages = normalizeMessages([
+        ...systemPrompt.map(content => ({ role: 'system' as const, content })),
+        ...context.messages,
+        ...own.filter(message => message.role !== 'system')
+      ])
       run.stats = await llm.generate({
         model,
         messages,
