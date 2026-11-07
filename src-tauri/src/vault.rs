@@ -345,7 +345,8 @@ impl Vault {
         &self.path
     }
 
-    fn contents(&self) -> Result<Contents> {
+    /// Everything the app shows: meta, sessions and memories (not runs, which load on demand).
+    pub fn contents(&self) -> Result<Contents> {
         let meta = self
             .conn
             .prepare("SELECT key, value FROM meta")?

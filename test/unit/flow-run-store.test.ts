@@ -43,6 +43,27 @@ describe('flow run store', () => {
     expect(flowRun.nodeStates(session.id).get(run.steps[1]!.nodeId)).toMatchObject({ status: 'done', visits: 1 })
   })
 
+  it('applies edits made while it runs to the steps it hasn’t reached', async () => {
+    const { llm, workspace, flowRun } = setup()
+    const session = workspace.addSession(template('conversation'))
+    const end = session.flow.nodes.find(n => n.kind === 'end')!
+    workspace.updateNode(session.id, session.flow.nodes.find(n => n.kind === 'start')!.id, { input: 'Hello there' })
+    let reply!: () => void
+    llm.generate.mockImplementation(({ onText }: GenerateRequest) => new Promise((resolve) => {
+      reply = () => {
+        onText('General Kenobi')
+        resolve({ stopReason: 'eosFound' })
+      }
+    }))
+
+    const running = flowRun.run(session.id)
+    await vi.waitFor(() => expect(llm.generate).toHaveBeenCalled())
+    workspace.updateNode(session.id, end.id, { output: '{{last}}!' })
+    reply()
+
+    expect(await running).toMatchObject({ status: 'done', output: 'General Kenobi!' })
+  })
+
   it('keeps every run in the workspace, to look back at later', async () => {
     const services = setup()
     const { llm, vault, files, workspace, flowRun, answerPasswords } = services

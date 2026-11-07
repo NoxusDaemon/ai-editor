@@ -305,6 +305,26 @@ export const useVaultStore = defineStore('vault', () => {
     }
   }
 
+  /**
+   * Picks up the workspace that was open before the page reloaded: it is still
+   * open (and unlocked) in the app, which would otherwise refuse to open it again.
+   */
+  async function resume(): Promise<boolean> {
+    if (file.value) return true
+    busy.value = true
+    try {
+      const resumed = await useServices().vault.resume()
+      if (!resumed) return false
+      adopt({ path: resumed.path, name: resumed.path.split(/[\\/]/).pop() || resumed.path }, resumed.contents)
+      return true
+    } catch (error) {
+      report('Could not reopen the workspace', error)
+      return false
+    } finally {
+      busy.value = false
+    }
+  }
+
   /** Asks for the password and opens the workspace at `target`. */
   async function unlock(target: FileRef): Promise<boolean> {
     const { dialogs, vault } = useServices()
@@ -542,6 +562,7 @@ export const useVaultStore = defineStore('vault', () => {
     open,
     openPath,
     openDropped,
+    resume,
     close,
     importFile,
     exportSessions,

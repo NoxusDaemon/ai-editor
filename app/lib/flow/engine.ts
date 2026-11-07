@@ -11,16 +11,25 @@
  * first nodes are on the canvas, top to bottom), never the order they finished,
  * so a run comes out the same however long each path takes.
  *
+ * A segment can score the paths that meet at it (see score.ts) instead of
+ * replying freely; its output then names the best path, for a condition.
+ *
  * Everything the run can see is in its scope:
  *   input       the run's input
  *   vars        variables (Set and Ask nodes, segments' "save as")
  *   nodes.<key> { output, text, visits, error, inputs } for every node that has run
  *   last        the output of the previous step (a list, where paths met)
  *   inputs      what arrived at this step: one output, or one per path that met here
+ *   paths       the same, by the key of the step each path came from: paths.<key>
  *   loop        { index, iteration, item, total } of the loop being run
  *   branch      { name, index, item, total } of the path being run, when paths split
  *   memory.<key> the current text of each memory
  *   error       the latest error, on an "On error" path
+ *
+ * Edits made while it runs apply to every step that hasn't started yet: the
+ * run asks for the flow as it is now (`RunInput.latest`) before each step and
+ * before following its connections, and a segment waiting for its turn with
+ * the model is read again once it gets it, just before its request is sent.
  *
  * Side effects (the model, embeddings, asking the user) come in through
  * `RunDeps`, so the engine has no I/O of its own and is fully unit-tested.
@@ -28,9 +37,10 @@
 import { isMessage, type ChatMessage, type GenerateStats } from '../blocks'
 import { gatherContext, memoryText, type RecalledContext } from './context'
 import { evaluate, formatValue, truthy } from './expression'
-import { findNode, hasFlowInput, incomingEdges, nextEdges, reachability, resolveSettings, type ResolvedSettings } from './graph'
-import { extractJson, parseSchema, validateJson } from './json-schema'
+import { findNode, hasFlowInput, incomingEdges, nextEdges, pathNames, reachability, resolveSettings, type ResolvedSettings } from './graph'
+import { extractJson, parseSchema, schemaInstructions, validateJson } from './json-schema'
 import { bm25, cosine, terms, type Chunk, type RetrievalHit } from './retrieval'
+import { scoredPaths, scoreOutput, scoreRequest, scoreSchema, type ScoredPath } from './score'
 import { renderTemplate, renderValue } from './template'
 import type {
   AskNode,
@@ -126,6 +136,12 @@ export interface RunInput {
    * it are dropped, and the run ends once it has run.
    */
   until?: string
+  /**
+   * The flow as it is now, for edits made during the run: steps that haven't
+   * started (and segments not yet sent to the model) use it. Return the same
+   * object while nothing has changed.
+   */
+  latest?: () => Flow
 }
 
 export interface TranscriptMessage extends ChatMessage {
@@ -259,6 +275,8 @@ interface Frame {
   inputs: unknown[]
   /** Titles of the nodes `inputs` came from. */
   inputsFrom: string[]
+  /** Keys of those nodes. */
+  inputsKeys: string[]
   /** A parallel loop's iteration results, by index, once they met again. */
   loopOutput?: unknown[]
   branches: BranchInfo[]
@@ -268,8 +286,9 @@ interface Frame {
   forkStamps: number[]
   /** Node it is at: running it, or waiting there for other paths. */
   at: string
-  /** Title of the node its output came from. */
+  /** Title and key of the node its output came from. */
   from: string
+  fromKey: string
   waiting: boolean
   arrivedBy: string[]
   controller: AbortController
@@ -288,10 +307,6 @@ export function normalizeMessages(messages: readonly ChatMessage[]): ChatMessage
     else merged.push({ role: message.role, content })
   }
   return merged
-}
-
-export function schemaInstructions(schema: object): string {
-  return `Reply with only a JSON value that matches this JSON Schema, with no other text:\n\`\`\`json\n${JSON.stringify(schema, null, 2)}\n\`\`\``
 }
 
 /** Everything sent to the model for a segment: its system prompt, the conversation, then its own messages. */
@@ -330,7 +345,7 @@ function byLineage(a: Frame, b: Frame): number {
   return 0
 }
 
-export async function runFlow({ flow, model, input, signal, until }: RunInput, deps: RunDeps): Promise<RunResult> {
+export async function runFlow({ flow: initial, model, input, signal, until, latest: latestFlow }: RunInput, deps: RunDeps): Promise<RunResult> {
   const now = deps.now ?? Date.now
   const steps: RunStep[] = []
   /** Reports an event, keeping the steps returned at the end up to date too (step ids are their index). */
@@ -341,11 +356,31 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
 
   const chunkCache = new Map<string, Chunk[]>()
   const vectorCache = new Map<string, number[]>()
-  const maxSteps = Math.max(1, Math.floor(flow.settings.maxSteps) || 1)
-  const reach = reachability(flow)
+  const maxSteps = Math.max(1, Math.floor(initial.settings.maxSteps) || 1)
+
+  // ── The flow, as edited during the run ───────────────────────────────
+  let flow = initial
+  const mergingIn = (graph: Flow) => new Set(graph.nodes.filter(node => incomingEdges(graph, node.id).length > 1).map(node => node.id))
+  let reach = reachability(flow)
+  let merging = mergingIn(flow)
   const canReach = (from: string, to: string) => reach.get(from)?.has(to) ?? false
   const leadsOn = (id: string) => !until || id === until || canReach(id, until)
-  const merging = new Set(flow.nodes.filter(node => incomingEdges(flow, node.id).length > 1).map(node => node.id))
+
+  /** Picks up edits made since the last look. */
+  function refresh() {
+    const next = latestFlow?.()
+    if (!next || next === flow) return
+    flow = next
+    reach = reachability(flow)
+    merging = mergingIn(flow)
+  }
+
+  /** A node as it is now, or as it was if it has since been deleted (or changed kind). */
+  function fresh<T extends FlowNode>(node: T): T {
+    refresh()
+    const now = findNode(flow, node.id)
+    return now?.kind === node.kind ? now as T : node
+  }
 
   /** Steps taken so far, across every path. */
   let count = 0
@@ -423,11 +458,13 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
     lastError: null,
     inputs: [],
     inputsFrom: [],
+    inputsKeys: [],
     branches: [],
     lineage: [],
     forkStamps: [],
     at: '',
     from: '',
+    fromKey: '',
     waiting: false,
     arrivedBy: [],
     controller: controllerFor()
@@ -468,6 +505,7 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
       nodes: f.results,
       last: f.last,
       inputs: f.inputs,
+      paths: Object.fromEntries(pathNames(f.inputsKeys).map((name, i) => [name, f.inputs[i] ?? null])),
       error: f.lastError,
       memory: memoryScope,
       branch: branch ? { name: branch.name, index: branch.index, item: branch.item, total: branch.total } : null,
@@ -550,7 +588,7 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
     return messages
   }
 
-  async function prepare(f: Frame, node: SegmentNode): Promise<PreparedSegment & { own: ChatMessage[] }> {
+  async function prepare(f: Frame, node: SegmentNode): Promise<PreparedSegment & { own: ChatMessage[], scoring: ScoredPath[] | null }> {
     const settings = resolveSettings(flow, model, node)
     const s = scope(f)
     const own = node.blocks.filter(isMessage).map(block => ({ role: block.role, content: renderTemplate(block.content, s) }))
@@ -568,7 +606,9 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
     })
     throwIfStopped(f)
     const injected = [...context.messages]
-    if (node.showInputs && f.inputs.length > 1) injected.push({ role: 'user', content: inputsMessage(f.inputs, f.inputsFrom) })
+    const scoring = node.score.enabled ? scoredPaths(f.inputs, f.inputsKeys, f.inputsFrom) : null
+    if (scoring) injected.push({ role: 'user', content: scoreRequest(scoring, node.score.min, node.score.max) })
+    else if (node.showInputs && f.inputs.length > 1) injected.push({ role: 'user', content: inputsMessage(f.inputs, f.inputsFrom) })
     return {
       node,
       settings,
@@ -578,22 +618,44 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
       injected,
       recalled: context.recalled,
       hits: context.hits,
-      own
+      own,
+      scoring
     }
   }
 
-  async function runSegment(f: Frame, node: SegmentNode, step: RunStep): Promise<string> {
+  /**
+   * A segment that asks the model first waits for a turn (other paths may be
+   * using every one), then reads itself again, so edits made while it waited
+   * are what gets sent.
+   */
+  async function runSegment(f: Frame, reached: SegmentNode, step: RunStep): Promise<string> {
+    const node = fresh(reached)
+    if (!node.generate && until !== node.id) return sendSegment(f, node, step)
+    return withSlot(f.controller.signal, () => {
+      const current = fresh(node)
+      if (label(current) !== step.title) emit({ type: 'update', stepId: step.id, patch: { title: label(current) } })
+      return sendSegment(f, current, step)
+    })
+  }
+
+  async function sendSegment(f: Frame, node: SegmentNode, step: RunStep): Promise<string> {
     const prepared = await prepare(f, node)
-    const { settings, own } = prepared
+    const { settings, own, scoring } = prepared
     const turns = normalizeMessages(own.filter(m => m.role !== 'system'))
 
     let schema: Record<string, unknown> | null = null
-    if (node.schema.trim()) {
+    if (scoring) {
+      // The scoring message already says what to reply with; the segment's own schema doesn't apply.
+      if (!node.generate) throw new FlowError(`"${label(node)}" scores the paths, so it needs "Ask the model for a reply" on.`)
+      schema = scoreSchema(scoring, node.score.min, node.score.max)
+    } else if (node.schema.trim()) {
       const parsed = parseSchema(node.schema)
       if (!parsed.ok) throw new FlowError(`"${label(node)}": ${parsed.error}`)
       schema = parsed.schema
     }
-    let messages = assembleMessages(prepared, own, schema && node.generate ? [schemaInstructions(schema)] : [])
+    /** A reply matching the schema, as the segment's output. */
+    const outputOf = (value: unknown) => scoring ? scoreOutput(value as Record<string, unknown>, scoring) : value
+    let messages = assembleMessages(prepared, own, schema && node.generate && !scoring ? [schemaInstructions(schema)] : [])
     emit({ type: 'update', stepId: step.id, patch: { model: settings.model || 'Loaded model', messages, hits: prepared.hits, recalled: prepared.recalled } })
 
     let output: unknown
@@ -605,7 +667,7 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
       output = text
       if (schema) {
         const json = extractJson(text)
-        if (json.ok && !validateJson(json.value, schema).length) output = json.value
+        if (json.ok && !validateJson(json.value, schema).length) output = outputOf(json.value)
       }
       emit({ type: 'update', stepId: step.id, patch: { text, ...(finished.stats && { stats: finished.stats }) } })
     } else if (!node.generate) {
@@ -639,7 +701,7 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
           if (reasoning) emit({ type: 'delta', stepId: step.id, reasoning })
           emit({ type: 'delta', stepId: step.id, text: reply })
         } else {
-          stats = await withSlot(f.controller.signal, () => deps.generate({
+          stats = await deps.generate({
             ...call,
             signal: f.controller.signal,
             onText: (delta) => {
@@ -650,7 +712,7 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
               reasoning += delta
               emit({ type: 'delta', stepId: step.id, reasoning: delta })
             }
-          }))
+          })
           throwIfStopped(f)
           deps.cache?.set(key, { text: reply, reasoning, stats })
         }
@@ -663,7 +725,7 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
         const json = extractJson(reply)
         const problems = json.ok ? validateJson(json.value, schema) : [json.error]
         if (!problems.length) {
-          output = json.ok ? json.value : null
+          output = json.ok ? outputOf(json.value) : null
           break
         }
         if (attempt >= attempts) {
@@ -894,11 +956,13 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
       lastError: parent.lastError,
       inputs: parent.inputs,
       inputsFrom: parent.inputsFrom,
+      inputsKeys: parent.inputsKeys,
       branches: [...parent.branches, branch],
       lineage: [...parent.lineage, index],
       forkStamps: [...parent.forkStamps, splitStamp],
       at: parent.at,
       from: parent.from,
+      fromKey: parent.fromKey,
       waiting: false,
       arrivedBy: [],
       controller: controllerFor()
@@ -919,6 +983,7 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
       only.waiting = false
       only.inputs = [only.last]
       only.inputsFrom = [only.from]
+      only.inputsKeys = [only.fromKey]
       return only
     }
     const first = frames[0]!
@@ -983,11 +1048,13 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
       lastError: frames.map(f => f.lastError).findLast(error => error !== null) ?? null,
       inputs,
       inputsFrom: frames.map(f => f.from),
+      inputsKeys: frames.map(f => f.fromKey),
       branches: first.branches.slice(0, depth),
       lineage: [...first.lineage],
       forkStamps: [...first.forkStamps],
       at: first.at,
       from: first.from,
+      fromKey: first.fromKey,
       waiting: false,
       arrivedBy: frames.flatMap(f => f.arrivedBy),
       controller: controllerFor()
@@ -1053,6 +1120,7 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
 
   /** Runs every merge that has nothing left to wait for; when nothing runs, ends the run. */
   function settle() {
+    refresh()
     if (outcome) {
       for (const group of groups.values()) group.frames.forEach(f => live.delete(f))
       groups.clear()
@@ -1113,8 +1181,10 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
       return target && leadsOn(target.id) ? [{ edge, target }] : []
     })
     f.from = label(from)
+    f.fromKey = from.key
     f.inputs = [f.last]
     f.inputsFrom = [f.from]
+    f.inputsKeys = [f.fromKey]
     if (!targets.length) {
       endPath(f)
       return null
@@ -1140,7 +1210,15 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
     try {
       while (current) {
         throwIfStopped(f)
-        const node: FlowNode = current
+        // Edits made since the path set off for this node apply to it.
+        refresh()
+        const found = findNode(flow, current.id)
+        if (!found) {
+          // Deleted on the way.
+          endPath(f)
+          return
+        }
+        const node: FlowNode = found
         if (!skipMerge && hasFlowInput(node) && merging.has(node.id)) {
           arrive(f, node, arrivedBy)
           return
@@ -1190,12 +1268,15 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
           }
         } catch (error) {
           // A segment with an "On error" path hands the error to it instead of failing the run.
+          refresh()
           if (node.kind !== 'segment' || error instanceof StoppedError || f.controller.signal.aborted || !nextEdges(flow, node.id, 'error').length) throw error
           recordError(f, node, (error as Error).message)
           handle = 'error'
           emit({ type: 'update', stepId: step.id, patch: { status: 'error', error: f.lastError ?? undefined, detail: 'Continued on the error path' } })
         }
 
+        // Where it goes next is decided by the connections as they are now.
+        refresh()
         if (iterations) {
           // The loop's step finished when its iterations started.
           live.delete(f)

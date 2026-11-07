@@ -47,6 +47,15 @@ describe('expressions', () => {
     expect(evaluate('type(vars.items)', scope)).toBe('list')
   })
 
+  it('finds the best and worst of several paths by a field', () => {
+    const paths = { plain: { score: 6 }, bold: { score: 9 }, odd: { note: 'no score' }, tied: { score: 9 } }
+    expect(evaluate('best(paths, "score")', { paths })).toBe('bold')
+    expect(evaluate('worst(paths, "score")', { paths })).toBe('plain')
+    expect(evaluate('best(paths)', { paths: { a: '3', b: 12 } })).toBe('b')
+    expect(evaluate('best(list, "n.v")', { list: [{ n: { v: 1 } }, { n: { v: 5 } }] })).toBe(1)
+    expect(evaluate('best(paths, "score")', { paths: { a: 'text' } })).toBeNull()
+  })
+
   it('uses forgiving truthiness: empty lists and objects are false', () => {
     expect(truthy([])).toBe(false)
     expect(truthy({})).toBe(false)

@@ -169,12 +169,17 @@
         :node="node"
       />
 
-      <FlowMergeEditor
-        v-if="hasFlowInput(node) && incoming > 1"
-        :session-id="sessionId"
-        :node="node"
-        :incoming="incoming"
-      />
+      <!-- A segment shows these in its own settings column. -->
+      <div
+        v-if="hasFlowInput(node) && node.kind !== 'segment' && incoming > 1"
+        class="mx-auto max-w-3xl px-6 pb-6"
+      >
+        <FlowMergeEditor
+          :session-id="sessionId"
+          :node="node"
+          :incoming="incoming"
+        />
+      </div>
 
       <div
         v-if="lastStep && node.kind !== 'segment' && node.kind !== 'note'"

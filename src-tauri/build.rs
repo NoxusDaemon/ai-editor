@@ -7,6 +7,7 @@ fn main() {
             "vault_probe",
             "vault_create",
             "vault_open",
+            "vault_resume",
             "vault_close",
             "vault_write",
             "vault_runs",

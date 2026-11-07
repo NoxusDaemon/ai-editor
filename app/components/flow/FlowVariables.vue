@@ -80,6 +80,7 @@ const sections = computed(() => {
         { ref: 'input', description: 'The run’s input (Start node)' },
         { ref: 'last', description: 'Output of the previous step (a list where paths met)' },
         { ref: 'inputs', description: 'What arrived here: one output, or one per path where paths met' },
+        { ref: 'paths', description: 'The same, by the key of the step each path came from: paths.<key>; compare with best(paths, "score")' },
         { ref: 'error', description: 'The latest error, on an “On error” path' }
       ]
     },

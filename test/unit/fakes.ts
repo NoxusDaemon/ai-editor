@@ -108,6 +108,19 @@ export class FakeVault implements Vault {
     }
   }
 
+  async resume() {
+    const vault = this.openPath && this.vaults.get(this.openPath)
+    if (!vault) return null
+    return {
+      path: this.openPath!,
+      contents: {
+        meta: Object.fromEntries(vault.meta),
+        sessions: [...vault.sessions.values()].sort((a, b) => a.position - b.position),
+        memories: [...vault.memories.values()]
+      }
+    }
+  }
+
   async close() {
     this.openPath = null
   }

@@ -156,8 +156,22 @@ export const useFlowRunStore = defineStore('flowRun', () => {
       return null
     }
 
-    // The run works on a copy, so editing the flow meanwhile doesn't change it halfway.
-    const flow: Flow = JSON.parse(JSON.stringify(session.flow))
+    // The run works on copies: a step reads the flow as it is when the step starts,
+    // so edits made meanwhile apply to every step not yet run (or segment not yet sent).
+    const copy = (): Flow => JSON.parse(JSON.stringify(workspace.findSession(sessionId)?.flow ?? session.flow))
+    const flow = copy()
+    let latestCopy = flow
+    let edited = false
+    const stopWatching = watch(() => workspace.findSession(sessionId)?.flow, () => {
+      edited = true
+    }, { deep: true, flush: 'sync' })
+    const latest = () => {
+      if (edited) {
+        edited = false
+        latestCopy = copy()
+      }
+      return latestCopy
+    }
     const input = flow.nodes.find((node): node is StartNode => node.kind === 'start')?.input ?? ''
     const controller = new AbortController()
     const stopRun = () => controller.abort()
@@ -240,7 +254,7 @@ export const useFlowRunStore = defineStore('flowRun', () => {
 
     let result: RunResult | null = null
     try {
-      result = await runFlow({ flow, model: session.model, input, signal: controller.signal, ...(options.until && { until: options.until }) }, deps)
+      result = await runFlow({ flow, latest, model: session.model, input, signal: controller.signal, ...(options.until && { until: options.until }) }, deps)
       batcher.flush()
       Object.assign(current, {
         status: result.status,
@@ -257,6 +271,7 @@ export const useFlowRunStore = defineStore('flowRun', () => {
       current.error = errorMessage(error)
       dialogs.notify({ title: 'Run failed', description: current.error, color: 'error' })
     } finally {
+      stopWatching()
       current.finishedAt = Date.now()
       controllers.delete(sessionId)
       options.signal?.removeEventListener('abort', stopRun)

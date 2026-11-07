@@ -7,6 +7,14 @@
     />
 
     <aside class="w-80 shrink-0 space-y-6 overflow-y-auto border-l border-default bg-elevated/30 p-4 xl:w-96">
+      <FlowMergeEditor
+        v-if="incoming > 1 || node.score.enabled"
+        :session-id="sessionId"
+        :node="node"
+        :incoming="incoming"
+        narrow
+      />
+
       <FlowSection
         title="Reply"
         icon="i-lucide-bot"
@@ -29,6 +37,12 @@
         icon="i-lucide-braces"
         description="A JSON Schema the reply must match. The model is constrained to it where supported; replies are checked and, if wrong, the model is asked again with the problems."
       >
+        <p
+          v-if="node.score.enabled"
+          class="text-xs text-muted"
+        >
+          Not used while this segment scores the paths: the scores set the reply's format.
+        </p>
         <div class="flex items-center gap-2">
           <UDropdownMenu :items="presetItems">
             <UButton
@@ -132,7 +146,7 @@
 
 <script setup lang="ts">
 import type { DropdownMenuItem } from '@nuxt/ui'
-import { KEY_PATTERN } from '~/lib/flow/graph'
+import { incomingEdges, KEY_PATTERN } from '~/lib/flow/graph'
 import { parseSchema, SCHEMA_PRESETS, schemaFields } from '~/lib/flow/json-schema'
 import type { SegmentNode } from '~/lib/flow/types'
 
@@ -165,4 +179,9 @@ const presetItems = computed<DropdownMenuItem[]>(() => SCHEMA_PRESETS.map(preset
 const saveAsError = computed(() => props.node.saveAs && !KEY_PATTERN.test(props.node.saveAs) ? 'Use letters, digits and _.' : undefined)
 
 const lastStep = computed(() => flowRun.nodeStates(props.sessionId).get(props.node.id)?.step)
+
+const incoming = computed(() => {
+  const flow = workspace.findFlow(props.sessionId)
+  return flow ? incomingEdges(flow, props.node.id).length : 0
+})
 </script>

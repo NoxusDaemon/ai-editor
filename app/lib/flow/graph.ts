@@ -124,6 +124,29 @@ export const nextEdge = (flow: Flow, nodeId: string, handle: string): FlowEdge |
 export const incomingEdges = (flow: Flow, nodeId: string): FlowEdge[] =>
   flow.edges.filter(edge => edge.target === nodeId && !isContextEdge(edge))
 
+/**
+ * Names for the paths that meet at a step (`paths.<name>` in a run, and what a
+ * segment scores them by): the key of the step each came from, made unique
+ * (`draft`, `draft_2`), or `path_<n>` where there is none.
+ */
+export function pathNames(keys: readonly string[]): string[] {
+  const used = new Set<string>()
+  return keys.map((key, i) => {
+    const base = key || `path_${i + 1}`
+    let name = base
+    for (let n = 2; used.has(name); n++) name = `${base}_${n}`
+    used.add(name)
+    return name
+  })
+}
+
+/** The steps whose paths lead into `nodeId`, under the names a run gives them. */
+export function arrivingPaths(flow: Flow, nodeId: string): { name: string, node: FlowNode }[] {
+  const sources = incomingEdges(flow, nodeId).flatMap(edge => flow.nodes.find(node => node.id === edge.source) ?? [])
+  const names = pathNames(sources.map(node => node.key))
+  return sources.map((node, i) => ({ name: names[i]!, node }))
+}
+
 /** For every node, the nodes reachable from it along flow edges (itself only through a cycle). */
 export function reachability(flow: Flow): Map<string, Set<string>> {
   const next = new Map<string, string[]>()

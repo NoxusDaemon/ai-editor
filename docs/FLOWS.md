@@ -34,7 +34,7 @@ An output can lead to several places: connect it again to add another path. Remo
 - **Structured output**: a JSON Schema the reply must match. LM Studio constrains generation to it where the model supports that, and the schema is also described in the system prompt. Replies are parsed (a ```` ```json ```` fence or surrounding prose is fine) and validated. If a reply doesn't match, the model is shown the problems and asked again, up to *Retries* times. The parsed value is the output, so conditions can read fields, e.g. `nodes.classify.output.category`.
 - **Save as variable** also stores the output in `vars.<name>`.
 - **Store memories**: for each store, *Reads* (its entries go into this segment's prompt, the same as connecting it to the segment) and *Writes* (the segment's output is added as an entry).
-- **Several connections into it**: it waits for the paths and, by default, gets a message listing what each produced, so it can compare, rank, pick or classify them (see below).
+- **Several connections into it**: it waits for the paths and, by default, gets a message listing what each produced, so it can compare, rank, pick or classify them, or score each one for a condition to branch on (see below).
 - **On error**: if something is connected to it, a failure (for example retries exhausted) goes down that path with `{{error}}` set, instead of stopping the run.
 
 ### Paths at the same time
@@ -45,10 +45,38 @@ There is no special node for running things at once. **Connect an output to seve
 - **Where paths meet, the step waits for every path that can still get there.** A path that went another way (another case of a condition, a path that ended) isn't waited for, so connecting both cases of a condition into one step just works. The step then runs once.
 - **Paths merge in a fixed order**: the order of their first steps on the canvas, top to bottom (then left to right), never the order they finished, so a run comes out the same however long each path takes. Where two paths set the same variable, the later one wins; a variable only one path changed keeps that change. Node outputs from every path stay readable (`{{nodes.<key>.output}}`), visits add up, and memory entries are kept from every path.
 - **What arrived** is `{{inputs}}`: a list with one item per path (one item where only one path arrived), also kept as `{{nodes.<key>.inputs}}`. `{{last}}` is that list too where several paths met. `{{join(inputs, "\n\n")}}` gives them as text.
+- **By name**, what arrived is `{{paths.<name>}}`, named after the step each path came from (`paths.critic`; a repeated key gets `_2`). `paths` belongs to the step the paths meet at; steps further on read the same outputs as `nodes.<key>.output`.
 - **Where paths meet** (in the step's editor, shown when several connections lead into it):
   - **Wait for all** (default), or **Take the first**: go on with the first path to arrive and stop the others on their way.
   - **Keep each path's messages**: off by default, so the conversation carries on from before the paths split. On: each path's messages follow, one path after another.
   - Segments: **Show the paths' outputs to the model** (on by default) adds a message just before the segment's own listing what each path produced, under the title of the step it came from. A segment can then rank, compare, pick from or classify several candidates without any placeholders.
+  - Segments: **Score each path** has the model score every path's output instead of replying freely. These settings sit at the top of a zoomed-in segment's settings column.
+
+#### Comparing paths in a condition
+
+A **Condition** that several paths lead into waits for them like any step, then its cases can compare them:
+
+- `paths.critic.score > paths.fan.score`, for outputs with a number (a Structured output schema, say).
+- `best(paths, "score") == "critic"`: `best` and `worst` give the name of the path with the highest or lowest value of a field (a dotted path such as `"review.score"`, or left out to compare the outputs themselves as numbers). Paths without a number there are skipped, and a tie goes to the first path.
+- `len(paths.draft) > 200`, for text.
+
+Its editor lists the paths arriving, with the number fields each produces, and **Add a case per path** adds one case for each, true for the path that wins (highest or lowest, by the field chosen), so each can be connected onwards. Text can't be compared on quality by an expression: put a segment with **Score each path** (below) just before the condition and compare its `bestScore`, or branch on its `best`.
+
+#### Scoring paths
+
+Switch on **Score each path** in a segment several paths lead into, choose the range (1 to 10 by default, worst to best), and say in the segment's messages what to score on. The segment is shown each path's output under the key of the step it came from (`plain`, `bold`; a repeated key gets `_2`), and replies with a reason and a whole-number score for each, as JSON constrained by a schema built for those paths. Replies out of range or missing a path are sent back with the problems, up to *Retries* times. Its own Structured output schema isn't used meanwhile.
+
+Its output is ready for a **Condition** right after it:
+
+| Field | Holds |
+| --- | --- |
+| `nodes.<key>.output.bestScore` | The top score, e.g. `nodes.judge.output.bestScore >= 7` |
+| `nodes.<key>.output.best` | Which path scored best, e.g. `nodes.judge.output.best == "bold"` |
+| `nodes.<key>.output.bestOutput` | What that path produced, to carry on with |
+| `nodes.<key>.output.scores.<path>` | One path's score |
+| `nodes.<key>.output.reasons.<path>` | Why it got that score |
+| `nodes.<key>.output.ranking` | The path names, best first (a tie keeps the paths' order) |
+
 - **Loops at the same time**: switch on *Run every iteration at the same time* on a count or for-each loop. Each iteration gets its own copy of the run (`{{loop.item}}`, `{{loop.index}}`, `{{loop.total}}` as usual); connect the end of *Each, at once* back to the loop. It waits for every iteration, then goes down *Done* with their results as its output, a list in iteration order.
 - **Model calls at once** (flow settings, default 4) limits how many replies are generated at the same time across all paths. LM Studio queues requests a loaded model can't take yet; loading a model with more parallel predictions lets it answer several at once.
 - **If a path fails**, the others are stopped and the run fails, unless the failing segment has an *On error* path. **End** finishes the whole run, stopping any other paths.
@@ -121,6 +149,7 @@ Write `{{ … }}` in any message or template. Inside, use an **expression**:
 | `input` | The run's input. |
 | `last` | Output of the previous step (a list where paths met). |
 | `inputs` | What arrived at this step: one item, or one per path where paths met. |
+| `paths.<name>` | The same, by the key of the step each path came from. |
 | `vars.<name>` | Variables from Set, Ask and "Save as". |
 | `nodes.<key>.output` / `.text` / `.visits` / `.error` / `.inputs` | Any node that has run. The key is shown on each card and can be renamed. |
 | `loop.index` / `loop.iteration` / `loop.item` / `loop.total` | The loop being run. |
@@ -133,7 +162,7 @@ Expressions support:
 - paths: `a.b`, `a[0]`, `a["key"]`
 - literals: numbers, strings, `true`, `false`, `null`, `[lists]`, `{ objects }`
 - operators: `== != === !== < <= > >= && || ! and or not in ?? + - * / %` and `cond ? a : b`
-- functions: `len lower upper trim contains startsWith endsWith matches replace split join number string bool json parse default exists type keys values first last slice append merge range round floor ceil abs min max`
+- functions: `len lower upper trim contains startsWith endsWith matches replace split join number string bool json parse default exists type keys values first last slice append merge range round floor ceil abs min max best worst` (`best(paths, "score")` names the path with the highest score)
 
 They are interpreted, not run as JavaScript (the CSP forbids `eval`, and flows can come from files). They can only read the values above and call the functions listed. Missing values read as `null` rather than failing. `==` compares numbers with numeric strings (`1 == "1"`), and empty strings, lists and objects count as false.
 
@@ -148,7 +177,7 @@ The **Variables** button in a node's editor lists what's available. Drag an item
   - Send fills in an empty last assistant block, and carries on one that already has text, using the model's own prompt template so it continues the same message instead of starting a new one. Stopping and sending again continues the same reply; add an assistant block for a fresh one.
   - Each assistant block has **Regenerate** and **Continue from the caret** (Ctrl/⌘ + Shift + Enter). Continuing from the caret keeps the text before it, replaces the rest, and sends only the messages above that block. Models only see what comes before the caret, so they can't fill in a gap in the middle. Cutting the text is an undo step.
 - The flow is checked first. Errors (such as an invalid expression, a broken schema, no Start, or duplicate keys) stop the run. Warnings (such as an unreachable node, or a cycle with no condition, loop or question) don't. Problems show on the cards and in the toolbar.
-- A run works on a copy of the flow, so editing during a run doesn't change it halfway.
+- **Editing while it runs**: changes apply to every step the run hasn't started yet. Each step reads the flow as it is when the run gets to it, and where a step goes next follows the connections as they are when it finishes, so you can rewrite a later segment's messages, change a condition or rewire what comes next while an earlier segment is still replying. A segment waiting for its turn with the model (when more paths run at once than *Model calls at once* allows) is read again when its turn comes, just before its request goes out. A step already sent to the model, or already running, carries on as it was. A step deleted before the run gets to it ends that path. The run isn't checked again for problems, so a half-typed expression in a step it reaches fails the run as it would at the start.
 - **Step limit** (flow settings, default 200): a run stops after this many steps, counted across all paths, so a loop that never ends can't run forever.
 - **Every run is saved** in the workspace (encrypted with it), up to the last 100 per session. Pick an earlier one from the list at the top of the run panel to look at it again, steps and all; the canvas shows that run's path while you do. Runs can be deleted there too.
 - The **run panel** sits beside the canvas: drag its edge to resize it, pin it open or unpin it to fold it to a rail at the window edge, or open it **full-size** (⤢, Escape to go back) to read long replies. Replies show as messages in the same colours as the segment editor's blocks. It shows:
@@ -186,6 +215,7 @@ Start a new session from a template (the ⌄ next to + in the tabs, or **Templat
 | **Router** | Classify with a schema-constrained enum → condition → specialised segments in a group with a shared system prompt. |
 | **Draft, critique, revise** | Reflection: a loop where an editor (schema score and feedback) critiques against a style-guide memory, and a reviser rewrites until the score is good enough. |
 | **Several perspectives** | Fan-out: Start connects to three isolated, setup-only segments in a group, which answer at the same time; a final segment they all connect to weighs up their views. |
+| **Best of three** | Fan-out and score: three tries run at the same time, a segment with *Score each path* scores them, and a condition polishes the best if it scored 7 or more, or writes a better one using the reasons. |
 | **Summarise in parts** | Map-reduce: split a text into parts, summarise every part at the same time in a parallel loop, then combine the summaries. |
 | **Structured extraction** | Extract JSON matching a schema, compute a value from it, and return the merged result. |
 
@@ -200,6 +230,7 @@ The engine is pure TypeScript with no Vue or I/O. LM Studio, embeddings and the 
 | `app/lib/flow/engine.ts` | The interpreter: paths split where an output has several edges (each on a copy of the run's state) and merge where they meet; also runs up to a segment for its Send |
 | `app/lib/flow/migrate.ts` | Turns v4 Parallel and Join nodes into plain wiring and parallel loops |
 | `app/lib/flow/expression.ts`, `template.ts` | The expression language and placeholders |
+| `app/lib/flow/score.ts` | Scoring the paths that meet at a segment: names, schema, message and output |
 | `app/lib/flow/json-schema.ts` | Schema validation (interpreted, CSP-safe) and JSON extraction |
 | `app/lib/flow/retrieval.ts` | Chunking, BM25, cosine similarity, rank fusion, MMR |
 | `app/lib/flow/validate.ts` | The checks shown on the canvas |

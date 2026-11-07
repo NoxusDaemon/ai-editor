@@ -3,7 +3,7 @@
  * that are probably mistakes. Shown on the canvas as the flow is edited.
  */
 import { checkExpression, referencedPaths } from './expression'
-import { findNode, hasFlowInput, isContextEdge, KEY_PATTERN } from './graph'
+import { findNode, hasFlowInput, incomingEdges, isContextEdge, KEY_PATTERN } from './graph'
 import { parseSchema } from './json-schema'
 import { checkTemplate, templateExpressions } from './template'
 import type { Flow, FlowNode } from './types'
@@ -153,6 +153,12 @@ export function validateFlow(flow: Flow): FlowIssue[] {
         }
         if (node.generate && !node.blocks.some(b => b.kind === 'message' && b.role !== 'system' && b.content.trim()) && node.context === 'isolated') {
           add('warning', `${name(node)} has no messages and doesn't see the conversation, so there is nothing to reply to.`, node)
+        }
+        if (node.score.enabled) {
+          if (!node.generate) add('error', `${name(node)} scores the paths that meet here, so it needs “Ask the model for a reply” on.`, node)
+          if (node.score.min >= node.score.max) add('error', `${name(node)}: the lowest score must be below the highest.`, node)
+          if (incomingEdges(flow, node.id).length < 2) add('warning', `${name(node)} scores the paths that meet here, but only one connection leads to it.`, node)
+          else if (node.merge.wait === 'first') add('warning', `${name(node)} takes the first path to arrive, so it only ever scores one.`, node)
         }
         if (node.saveAs.trim() && !KEY_PATTERN.test(node.saveAs.trim())) add('error', `${name(node)}: “${node.saveAs}” is not a valid variable name.`, node)
         for (const id of node.memoryWrites) {

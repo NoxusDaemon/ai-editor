@@ -205,10 +205,25 @@ export function extractJson(text: string): ExtractedJson {
   return { ok: false, error: `The reply is not valid JSON (${lastError}).` }
 }
 
+/** Tells the model to reply with JSON matching `schema`. */
+export function schemaInstructions(schema: object): string {
+  return `Reply with only a JSON value that matches this JSON Schema, with no other text:\n\`\`\`json\n${JSON.stringify(schema, null, 2)}\n\`\`\``
+}
+
 /** Top-level property names, for showing a schema's fields at a glance. */
 export function schemaFields(text: string): string[] {
   const parsed = parseSchema(text)
   return parsed.ok && isObject(parsed.schema.properties) ? Object.keys(parsed.schema.properties) : []
+}
+
+/** Top-level properties that hold numbers, for comparing outputs. */
+export function numberFields(text: string): string[] {
+  const parsed = parseSchema(text)
+  if (!parsed.ok || !isObject(parsed.schema.properties)) return []
+  return Object.entries(parsed.schema.properties).filter(([, property]) => {
+    const type = isObject(property) ? property.type : undefined
+    return [type].flat().some(t => t === 'number' || t === 'integer')
+  }).map(([name]) => name)
 }
 
 export interface SchemaPreset {

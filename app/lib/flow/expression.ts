@@ -374,6 +374,30 @@ function regex(pattern: unknown, flags: unknown): RegExp {
 
 type Fn = (...args: unknown[]) => unknown
 
+/**
+ * For comparing the paths that met at a step (`paths`), or any list or object:
+ * the name (or index) of the entry whose `field` (a dotted path into it, or the
+ * entry itself if left out) is the highest (`sign` 1) or lowest (-1) number.
+ * Entries without a number there are skipped; a tie goes to the first. `null` if none has one.
+ */
+function pick(collection: unknown, field: unknown, sign: 1 | -1): string | number | null {
+  const entries: [string | number, unknown][] = Array.isArray(collection)
+    ? collection.map((value, index) => [index, value])
+    : isPlainObject(collection) ? Object.entries(collection) : []
+  const path = field == null || field === '' ? [] : asString(field).split('.')
+  let winner: string | number | null = null
+  let top = 0
+  for (const [key, value] of entries) {
+    const number = toNumber(path.reduce<unknown>(read, value))
+    if (Number.isNaN(number)) continue
+    if (winner === null || number * sign > top * sign) {
+      winner = key
+      top = number
+    }
+  }
+  return winner
+}
+
 const FUNCTIONS: Record<string, Fn> = {
   len: v => typeof v === 'string' || Array.isArray(v) ? v.length : isPlainObject(v) ? Object.keys(v).length : 0,
   lower: v => asString(v).toLowerCase(),
@@ -419,7 +443,9 @@ const FUNCTIONS: Record<string, Fn> = {
   ceil: v => Math.ceil(toNumber(v)),
   abs: v => Math.abs(toNumber(v)),
   min: (...v) => Math.min(...v.flat().map(toNumber)),
-  max: (...v) => Math.max(...v.flat().map(toNumber))
+  max: (...v) => Math.max(...v.flat().map(toNumber)),
+  best: (collection, field) => pick(collection, field, 1),
+  worst: (collection, field) => pick(collection, field, -1)
 }
 
 /** Names of the built-in functions, for help text. */

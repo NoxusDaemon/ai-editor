@@ -48,6 +48,31 @@ describe('flow editors', () => {
     expect(wrapper.text()).not.toContain('Expected a value')
   })
 
+  it('lists the paths arriving at a condition and adds a case for each, true for the winner', async () => {
+    const { workspace, session, node } = setup()
+    const condition = node('condition')
+    const schema = JSON.stringify({ type: 'object', properties: { score: { type: 'integer' }, note: { type: 'string' } } })
+    for (const key of ['fan', 'critic']) {
+      const rater = node('segment')
+      workspace.setKey(session.id, rater.id, key)
+      workspace.updateNode(session.id, rater.id, { title: key === 'fan' ? 'Fan' : 'Critic', schema })
+      workspace.connect(session.id, { source: rater.id, sourceHandle: 'out', target: condition.id })
+    }
+    const wrapper = await mountInApp(FlowConditionEditor, { sessionId: session.id, node: condition })
+
+    const paths = wrapper.get('[data-testid=condition-paths]')
+    expect(paths.text()).toContain('paths.fan')
+    expect(paths.text()).toContain('paths.critic')
+    expect(paths.text()).toContain('.score')
+    expect(paths.text()).toContain('paths.fan.score > paths.critic.score')
+
+    await wrapper.get('[data-testid=cases-per-path]').trigger('click')
+    expect(workspace.findNode(session.id, condition.id, 'condition')!.branches.map(b => [b.label, b.expression])).toEqual([
+      ['Fan', 'best(paths, "score") == "fan"'],
+      ['Critic', 'best(paths, "score") == "critic"']
+    ])
+  })
+
   it('edits variables', async () => {
     const { workspace, session, node } = setup()
     const set = node('set')
@@ -73,6 +98,27 @@ describe('flow editors', () => {
     expect(current().merge.keepMessages).toBe(true)
     await toggle(wrapper, 'merge-show-inputs')
     expect(current().showInputs).toBe(false)
+  })
+
+  it('turns on scoring the paths that meet at a segment, with its range', async () => {
+    const { workspace, session, node } = setup()
+    const segment = session.flow.nodes.find(n => n.kind === 'segment')!
+    const other = node('set')
+    workspace.connect(session.id, { source: other.id, sourceHandle: 'out', target: segment.id })
+    const wrapper = await mountInApp(FlowNodeFocus, { sessionId: session.id, node: segment })
+    const current = () => workspace.findSegment(session.id, segment.id)!
+
+    expect(wrapper.find('[data-testid=merge-score-settings]').exists()).toBe(false)
+    await toggle(wrapper, 'merge-score')
+    expect(current().score.enabled).toBe(true)
+
+    const settings = wrapper.get('[data-testid=merge-score-settings]')
+    expect(settings.text()).toContain(`start, ${other.key}`)
+    expect(settings.text()).toContain(`nodes.${segment.key}.output.bestScore >= 7`)
+    await wrapper.get('input[data-testid=score-max]').setValue('5')
+    expect(current().score).toMatchObject({ min: 1, max: 5 })
+    // Showing the outputs is part of scoring, so its own switch goes away.
+    expect(wrapper.find('[data-testid=merge-show-inputs]').exists()).toBe(false)
   })
 
   it('switches a segment reading and writing each store memory', async () => {

@@ -251,7 +251,9 @@ const badges = computed<Badge[]>(() => {
   if (current.kind === 'segment') {
     if (current.model) list.push({ label: current.model.split('/').pop()!, icon: 'i-lucide-cpu' })
     if (current.temperature !== null) list.push({ label: `t ${current.temperature}`, icon: 'i-lucide-thermometer' })
-    if (current.schema.trim()) {
+    if (current.score.enabled) {
+      list.push({ label: `Scores paths ${current.score.min}–${current.score.max}`, icon: 'i-lucide-gauge', color: 'info' })
+    } else if (current.schema.trim()) {
       const fields = schemaFields(current.schema)
       list.push({ label: fields.length ? `JSON: ${fields.slice(0, 3).join(', ')}${fields.length > 3 ? '…' : ''}` : 'JSON', icon: 'i-lucide-braces', color: 'info' })
     }

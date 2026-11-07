@@ -16,6 +16,7 @@
     "allow-vault-probe",
     "allow-vault-create",
     "allow-vault-open",
+    "allow-vault-resume",
     "allow-vault-close",
     "allow-vault-write",
     "allow-vault-runs",

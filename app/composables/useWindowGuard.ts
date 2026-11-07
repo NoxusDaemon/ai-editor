@@ -1,10 +1,11 @@
+import { useEventListener } from '@vueuse/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useServices } from '~/services/container'
 
 /**
  * Keeps the window title in sync, writes the workspace's last changes and
  * closes it when the window closes, and clears text copied from the app off
- * the clipboard.
+ * the clipboard. After the page reloads, picks the open workspace up again.
  */
 export function useWindowGuard() {
   const vault = useVaultStore()
@@ -14,6 +15,11 @@ export function useWindowGuard() {
 
   const appWindow = getCurrentWindow()
   watch(title, value => void appWindow.setTitle(value), { immediate: true })
+
+  // A reload leaves the workspace open in the app: show it again.
+  onMounted(() => void vault.resume())
+  // Before a reload, send the last edits rather than wait for the usual short delay.
+  useEventListener(window, 'beforeunload', () => void vault.flush())
 
   let unlisten: (() => void) | undefined
   onMounted(async () => {

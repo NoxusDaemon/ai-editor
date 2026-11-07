@@ -17,7 +17,7 @@ The October plan kept files and added atomic saves, a crash-recovery copy and re
 | Layer | File | What it does |
 | --- | --- | --- |
 | Rust | `src-tauri/src/vault.rs` | The database: create, open (verifying the key), write a batch of changes in one transaction, list and read runs, rekey, close. Unit-tested against real SQLCipher. |
-| Rust | `src-tauri/src/lib.rs` | Typed commands (`vault_probe`, `vault_create`, `vault_open`, `vault_close`, `vault_write`, `vault_runs`, `vault_run`, `vault_change_password`), each checking the path is in the fs scope. Work runs off the main thread, since opening derives the key. |
+| Rust | `src-tauri/src/lib.rs` | Typed commands (`vault_probe`, `vault_create`, `vault_open`, `vault_resume`, `vault_close`, `vault_write`, `vault_runs`, `vault_run`, `vault_change_password`), each checking the path is in the fs scope. Work runs off the main thread, since opening derives the key. |
 | Rust | `src-tauri/src/dropped.rs` | Real paths of files dropped on the window (Windows), see below. |
 | Rust | `src-tauri/sqlcipher/` | Builds SQLCipher. |
 | TS | `app/services/vault.ts` | The `Vault` service the stores use; `test/unit/fakes.ts` has an in-memory one. |
@@ -28,6 +28,8 @@ The October plan kept files and added atomic saves, a crash-recovery copy and re
 **Durability:** WAL journal with `synchronous = FULL`, so each committed batch survives a crash or power cut. **Exclusive locking**, so a second window or app instance can't open the same workspace and overwrite it. A failed write is retried every 3 s; closing the workspace or the window asks before giving up on changes that couldn't be written.
 
 **Encryption:** SQLCipher 4 defaults: AES-256-CBC, HMAC-SHA512 per page, PBKDF2-HMAC-SHA512 with 256,000 iterations. The whole file is encrypted, schema included, so unlike per-row encryption nothing leaks about how many sessions or runs there are or how big they are. The password crosses IPC once, when the file is opened, created or rekeyed, and the app doesn't keep it.
+
+**Page reloads:** the open workspace belongs to the app, not the page, so a reload (the dev server after a code change, or the webview restarting the page) leaves it open. The reloaded page asks for it with `vault_resume` and shows it again without the password, as the page could already read and write it. Before unloading, the page sends its last edits. Opening the workspace again by hand also works: `vault_open` closes the copy held open and reopens it with the password. Nothing of this outlives the launch.
 
 **Switching workspaces:** opening or creating another workspace first writes the open one's last changes, then holds writes back until the editor shows the new one, so a late edit (a streamed reply, say) can never be written into the wrong file.
 

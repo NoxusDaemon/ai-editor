@@ -63,6 +63,20 @@ export interface MergeSettings {
   keepMessages: boolean
 }
 
+/**
+ * A segment that scores the paths meeting at it: the model gives each path's
+ * output a score (and a reason) instead of a free reply, and the segment's
+ * output says which scored best, so a condition can branch on it.
+ */
+export interface ScoreSettings {
+  enabled: boolean
+  /** Lowest and highest score (whole numbers). */
+  min: number
+  max: number
+}
+
+export const createScoreSettings = (): ScoreSettings => ({ enabled: false, min: 1, max: 10 })
+
 /** A step of a run: it can be the target of flow edges. */
 interface StepBase extends NodeBase {
   merge: MergeSettings
@@ -103,6 +117,8 @@ export interface SegmentNode extends StepBase, InheritableSettings {
   memoryWrites: string[]
   /** When several paths meet here, add their outputs as a message just before the segment's own. */
   showInputs: boolean
+  /** Score each path that meets here, instead of replying freely. */
+  score: ScoreSettings
 }
 
 export interface ConditionBranch {
@@ -359,6 +375,7 @@ const DEFAULTS: NodeDefaults = {
     saveAs: '',
     memoryWrites: [],
     showInputs: true,
+    score: createScoreSettings(),
     merge: createMergeSettings()
   }),
   condition: () => ({ branches: [{ id: createId(), label: '', expression: '' }], merge: createMergeSettings() }),

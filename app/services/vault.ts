@@ -71,6 +71,11 @@ export interface Vault {
   create(path: string, password: string): Promise<void>
   /** Opens the workspace at `path`, closing the one open before. Throws `VaultError` ('wrongPassword', 'locked', …). */
   open(path: string, password: string): Promise<VaultContents>
+  /**
+   * The workspace still open from before the page reloaded, if any: it stays
+   * open and unlocked for the rest of the launch, so the page picks it up again.
+   */
+  resume(): Promise<{ path: string, contents: VaultContents } | null>
   close(): Promise<void>
   write(ops: VaultOp[]): Promise<void>
   /** A session's runs, newest first. */
@@ -104,6 +109,7 @@ export function createTauriVault(): Vault {
     probe: path => call('vault_probe', { path }),
     create: (path, password) => call('vault_create', { path, password }),
     open: (path, password) => call('vault_open', { path, password }),
+    resume: () => call('vault_resume'),
     close: () => call('vault_close'),
     write: ops => call('vault_write', { ops }),
     runs: sessionId => call('vault_runs', { sessionId }),

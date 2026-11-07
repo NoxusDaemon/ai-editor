@@ -163,6 +163,18 @@ describe('validateFlow', () => {
     }
   })
 
+  it('warns about scoring segments that can’t score several paths', () => {
+    const s = createNode('start', { key: 'start' })
+    const judge = createNode('segment', { key: 'judge', score: { enabled: true, min: 5, max: 5 }, generate: false })
+    const messages = validateFlow(flowOf([s, judge], [createEdge(s.id, 'out', judge.id)])).map(issue => issue.message)
+
+    expect(messages).toEqual(expect.arrayContaining([
+      expect.stringMatching(/needs “Ask the model for a reply” on/),
+      expect.stringMatching(/lowest score must be below the highest/),
+      expect.stringMatching(/only one connection leads to it/)
+    ]))
+  })
+
   it('finds missing starts, bad expressions, schemas and keys', () => {
     const segment = createNode('segment', { key: 'seg', schema: '{ broken', blocks: [createBlock('user', '{{nodes.ghost.output}} {{vars.x +}}')] })
     const condition = createNode('condition', { key: 'seg', branches: [{ id: 'b', label: '', expression: '' }] })

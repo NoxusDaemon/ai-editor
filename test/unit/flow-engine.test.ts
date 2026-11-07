@@ -380,6 +380,7 @@ describe('runFlow', () => {
         if (!call.jsonSchema) return 'A reply.'
         const schema = call.jsonSchema as { properties: Record<string, unknown> }
         if ('category' in schema.properties) return '{"category":"question"}'
+        if ('plain' in schema.properties) return '{"plain":{"reason":"Clear","score":8},"playful":{"reason":"Fun","score":6},"bold":{"reason":"Loud","score":5}}'
         if ('score' in schema.properties) return '{"score":9,"feedback":"Good"}'
         if ('query' in schema.properties) return '{"query":"password reset email"}'
         return '{"people":[{"name":"Priya"}]}'
@@ -525,6 +526,81 @@ describe('runFlow: paths at the same time', () => {
     await run(flowOf([s, a, b, after], [[s, 'out', a], [s, 'out', b], [a, 'out', after], [b, 'out', after]]), model)
 
     expect(roles(model.calls[2]!.messages)).toEqual(['user: After'])
+  })
+
+  it('scores the paths that meet, so a condition can take the best', async () => {
+    const s = start()
+    const short = segment('short', 'Write it short')
+    const long = segment('long', 'Write it long')
+    const judge = segment('judge', 'Score them on clarity.', { score: { enabled: true, min: 1, max: 10 } })
+    const check = createNode('condition', { key: 'check', branches: [{ id: 'good', label: 'Good', expression: 'nodes.judge.output.bestScore >= 7' }] })
+    const good = end('{{nodes.judge.output.best}}: {{nodes.judge.output.bestOutput}}')
+    const poor = createNode('end', { key: 'poor', output: 'none good enough' })
+    const flow = flowOf([s, short, long, judge, check, good, poor], [
+      [s, 'out', short], [s, 'out', long], [short, 'out', judge], [long, 'out', judge],
+      [judge, 'out', check], [check, 'good', good], [check, 'else', poor]
+    ])
+    const model = scriptedModel('Brief.', 'A longer, clearer version.', '{"short":{"reason":"Too terse","score":4},"long":{"reason":"Clear","score":8}}')
+
+    const result = await run(flow, model)
+
+    const call = model.calls[2]!
+    expect(Object.keys((call.jsonSchema as { properties: object }).properties)).toEqual(['short', 'long'])
+    const asked = call.messages.at(-1)!.content
+    expect(asked).toMatch(/^Score each of these from 1 \(worst\) to 10 \(best\)/)
+    expect(asked).toContain('### short (Segment)\nBrief.')
+    expect(asked).toContain('### long (Segment)\nA longer, clearer version.')
+    expect(asked).toMatch(/Score them on clarity\.$/)
+    expect(result.nodes.judge!.output).toEqual({
+      scores: { short: 4, long: 8 },
+      reasons: { short: 'Too terse', long: 'Clear' },
+      ranking: ['long', 'short'],
+      best: 'long',
+      bestScore: 8,
+      bestOutput: 'A longer, clearer version.'
+    })
+    expect(result.output).toBe('long: A longer, clearer version.')
+  })
+
+  it('lets a condition compare the paths that meet at it, by name', async () => {
+    const s = start()
+    const schema = JSON.stringify({ type: 'object', properties: { score: { type: 'integer' } }, required: ['score'] })
+    const fan = segment('fan', 'Rate it as a fan', { schema })
+    const critic = segment('critic', 'Rate it as a critic', { schema })
+    const pick = createNode('condition', {
+      key: 'pick',
+      branches: [
+        { id: 'fan', label: 'Fan wins', expression: 'best(paths, "score") == "fan"' },
+        { id: 'close', label: 'Close', expression: 'abs(paths.fan.score - paths.critic.score) <= 1' }
+      ]
+    })
+    // `paths` is what arrived at a step: further on, the paths' outputs are read by node.
+    const fanWins = end('fan: {{nodes.fan.output.score}} vs {{nodes.critic.output.score}}{{paths.fan}}')
+    const other = createNode('end', { key: 'other', output: 'other' })
+    const flow = flowOf([s, fan, critic, pick, fanWins, other], [
+      [s, 'out', fan], [s, 'out', critic], [fan, 'out', pick], [critic, 'out', pick],
+      [pick, 'fan', fanWins], [pick, 'close', other], [pick, 'else', other]
+    ])
+
+    const result = await run(flow, scriptedModel('{"score":8}', '{"score":5}'))
+
+    expect(result.steps.find(step => step.kind === 'condition')!.detail).toBe('Took “Fan wins”')
+    expect(result.output).toBe('fan: 8 vs 5')
+  })
+
+  it('asks again when a score is out of range or a path is missing', async () => {
+    const s = start()
+    const a = segment('a', 'A')
+    const b = segment('b', 'B')
+    const judge = segment('judge', 'Score them.', { score: { enabled: true, min: 0, max: 5 } })
+    const flow = flowOf([s, a, b, judge], [[s, 'out', a], [s, 'out', b], [a, 'out', judge], [b, 'out', judge]])
+    const model = scriptedModel('one', 'two', '{"a":{"reason":"x","score":9}}', '{"a":{"reason":"x","score":2},"b":{"reason":"y","score":5}}')
+
+    const result = await run(flow, model)
+
+    expect(model.calls).toHaveLength(4)
+    expect(model.calls[3]!.messages.at(-1)!.content).toMatch(/does not match the required JSON Schema/)
+    expect(result.nodes.judge!.output).toMatchObject({ best: 'b', bestScore: 5, ranking: ['b', 'a'] })
   })
 
   it('doesn’t wait for a path that went another way', async () => {
@@ -755,5 +831,123 @@ describe('normalizeMessages', () => {
       { role: 'user', content: 'b ' },
       { role: 'assistant', content: 'c' }
     ])).toEqual([{ role: 'user', content: 'a\n\nb' }, { role: 'assistant', content: 'c' }])
+  })
+})
+
+/** A flow that can be edited while it runs, the way the run store hands over copies. */
+function editable(flow: Flow) {
+  let current = flow
+  return {
+    latest: () => current,
+    edit(change: (draft: Flow) => void) {
+      const next = structuredClone(current)
+      change(next)
+      current = next
+    }
+  }
+}
+
+const userText = (flow: Flow, key: string, text: string) => {
+  const node = flow.nodes.find(n => n.key === key)
+  if (node?.kind === 'segment' && node.blocks[0]?.kind === 'message') node.blocks[0].content = text
+}
+
+describe('runFlow: edits while it runs', () => {
+  const runLive = (flow: Flow, deps: Pick<RunDeps, 'generate'>, live: ReturnType<typeof editable>) =>
+    runFlow({ flow, model: 'default-model', input: 'hi', signal: new AbortController().signal, latest: live.latest }, deps)
+
+  it('uses edits to steps that haven’t run yet, not to the one already sent', async () => {
+    const s = start()
+    const a = segment('a', 'First')
+    const b = segment('b', 'Second')
+    const flow = flowOf([s, a, b, end()], [[s, 'out', a], [a, 'out', b]])
+    const live = editable(flow)
+    const model = heldModel()
+
+    const running = runLive(flow, model, live)
+    await settle()
+    live.edit((draft) => {
+      userText(draft, 'a', 'First, edited too late')
+      userText(draft, 'b', 'Second, edited')
+    })
+    model.find('First').reply('one')
+    await settle()
+    model.find('Second').reply('two')
+    const result = await running
+
+    expect(model.held.map(h => h.call.messages.at(-1)!.content)).toEqual(['First', 'Second, edited'])
+    expect(result.transcript.map(m => m.content)).toEqual(['First', 'one', 'Second, edited', 'two'])
+  })
+
+  it('follows the connections as they are when a step finishes', async () => {
+    const s = start()
+    const a = segment('a', 'First')
+    const b = segment('b', 'Old next step')
+    const c = segment('c', 'New next step')
+    const flow = flowOf([s, a, b, c], [[s, 'out', a], [a, 'out', b]])
+    const live = editable(flow)
+    const model = heldModel()
+
+    const running = runLive(flow, model, live)
+    await settle()
+    live.edit((draft) => {
+      draft.edges = draft.edges.filter(edge => edge.target !== b.id)
+      draft.edges.push(createEdge(a.id, 'out', c.id))
+    })
+    model.find('First').reply('one')
+    await settle()
+    model.find('New next step').reply('two')
+    const result = await running
+
+    expect(result.nodes.c).toMatchObject({ output: 'two' })
+    expect(result.nodes.b).toBeUndefined()
+  })
+
+  it('sends a segment that waited for its turn with the model as it is when the turn comes', async () => {
+    const s = start()
+    const a = segment('a', 'Path A')
+    const b = segment('b', 'Path B')
+    const flow = flowOf([s, a, b], [[s, 'out', a], [s, 'out', b]], createFlowSettings({ concurrency: 1 }))
+    const live = editable(flow)
+    const model = heldModel()
+
+    const running = runLive(flow, model, live)
+    await settle()
+    // Only one call at a time: B is waiting behind A.
+    expect(model.held).toHaveLength(1)
+    live.edit((draft) => {
+      userText(draft, 'b', 'Path B, edited while waiting')
+      const node = draft.nodes.find(n => n.key === 'b')!
+      node.title = 'Renamed'
+    })
+    model.find('Path A').reply('a')
+    await settle()
+    model.find('Path B').reply('b')
+    const result = await running
+
+    expect(model.held[1]!.call.messages.at(-1)!.content).toBe('Path B, edited while waiting')
+    expect(result.steps.find(step => step.nodeId === b.id)!.title).toBe('Renamed')
+  })
+
+  it('ends a path whose next step is deleted before it gets there', async () => {
+    const s = start()
+    const a = segment('a', 'First')
+    const b = segment('b', 'Gone')
+    const flow = flowOf([s, a, b], [[s, 'out', a], [a, 'out', b]])
+    const live = editable(flow)
+    const model = heldModel()
+
+    const running = runLive(flow, model, live)
+    await settle()
+    live.edit((draft) => {
+      draft.nodes = draft.nodes.filter(node => node.id !== b.id)
+      draft.edges = draft.edges.filter(edge => edge.target !== b.id)
+    })
+    model.find('First').reply('one')
+    const result = await running
+
+    expect(result.status).toBe('done')
+    expect(result.output).toBe('one')
+    expect(model.held).toHaveLength(1)
   })
 })

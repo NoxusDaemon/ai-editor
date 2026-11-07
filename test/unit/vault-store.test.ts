@@ -95,6 +95,32 @@ describe('vault store', () => {
     expect(store.fileName).toBe('work.aivault')
   })
 
+  it('picks the open workspace up again after the page reloads, without asking for the password', async () => {
+    const services = setup()
+    const sessions = [createDefaultSession('First'), createDefaultSession('Second')]
+    seedVault(services, sessions, 'correct horse', { activeId: sessions[1]!.id })
+    services.answerPasswords('correct horse')
+    await useVaultStore().open()
+
+    // A reload starts the page over; the app still holds the workspace open.
+    setActivePinia(createPinia())
+    const store = useVaultStore()
+    const workspace = useWorkspaceStore()
+    expect(store.isOpen).toBe(false)
+
+    expect(await store.resume()).toBe(true)
+    expect(store.fileName).toBe('work.aivault')
+    expect(workspace.sessions.map(s => s.title)).toEqual(['First', 'Second'])
+    expect(workspace.activeId).toBe(sessions[1]!.id)
+    expect(services.dialogs.askPassword).toHaveBeenCalledTimes(1)
+  })
+
+  it('has nothing to pick up when no workspace was open', async () => {
+    const { store } = setup()
+    expect(await store.resume()).toBe(false)
+    expect(store.isOpen).toBe(false)
+  })
+
   it('stays on the start screen when the password prompt is cancelled', async () => {
     const services = setup()
     seedVault(services, [createDefaultSession('A')])

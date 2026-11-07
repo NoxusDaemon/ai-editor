@@ -1,7 +1,7 @@
 /**
  * Starter flows, one per common pattern: a single reply, a chat loop with
  * memory, retrieval (RAG), routing, critique-and-revise, parallel fan-out,
- * map-reduce, and extraction.
+ * scoring paths and branching on the best, map-reduce, and extraction.
  */
 import { createBlock, createId, type Block } from '../blocks'
 import { createEdge, createFlowSettings, createNode, type Flow, type FlowNode, type FlowSettings, type NodeOf } from './types'
@@ -251,6 +251,59 @@ function perspectivesFlow(): Flow {
   ])
 }
 
+function bestOfThreeFlow(): Flow {
+  const start = createNode('start', { key: 'start', position: at(0, 200), input: 'a tagline for a neighbourhood bike repair café' })
+  const writers = createNode('group', {
+    key: 'writers',
+    title: 'Three tries',
+    position: at(300, 0),
+    width: 360,
+    height: 520,
+    context: 'isolated',
+    ephemeral: true,
+    system: 'Reply with the text only, no preamble.'
+  })
+  const attempt = (key: string, title: string, y: number, style: string) =>
+    segment(key, title, 50, y, [user(`Write ${style} for: {{input}}`)], { parentId: writers.id })
+  const plain = attempt('plain', 'Plain', 60, 'a short, plain-spoken line')
+  const playful = attempt('playful', 'Playful', 220, 'a playful line with a pun')
+  const bold = attempt('bold', 'Bold', 380, 'a bold, confident line')
+  const judge = segment('judge', 'Score them', 760, 200, [
+    user('Score each tagline for “{{input}}” on how memorable and clear it is.')
+  ], { context: 'isolated', ephemeral: true, temperature: 0, score: { enabled: true, min: 1, max: 10 } })
+  const good = createNode('condition', {
+    key: 'good_enough',
+    title: 'Good enough?',
+    position: at(1080, 200),
+    branches: [{ id: createId(), label: 'Best ≥ 7', expression: 'nodes.judge.output.bestScore >= 7' }]
+  })
+  const polish = segment('polish', 'Polish the best', 1380, 80, [
+    user('Polish this tagline without changing its idea. Reply with the tagline only.\n\n{{nodes.judge.output.bestOutput}}')
+  ], { context: 'isolated' })
+  const retry = segment('retry', 'Write a better one', 1380, 320, [
+    user('None of these taglines for “{{input}}” were good enough:\n\n- {{nodes.plain.output}} ({{nodes.judge.output.reasons.plain}})\n- {{nodes.playful.output}} ({{nodes.judge.output.reasons.playful}})\n- {{nodes.bold.output}} ({{nodes.judge.output.reasons.bold}})\n\nWrite one better tagline. Reply with the tagline only.')
+  ], { context: 'isolated' })
+  const end = createNode('end', { key: 'end', position: at(1720, 200) })
+  const tip = createNode('note', {
+    key: 'tip',
+    position: at(760, 420),
+    text: '“Score them” has “Score each path” on (in its settings, under Where paths meet): it scores the three tries from 1 to 10 instead of replying, so “Good enough?” can check nodes.judge.output.bestScore.'
+  })
+  return flowOf([start, writers, plain, playful, bold, judge, good, polish, retry, end, tip], [
+    [start, 'out', plain],
+    [start, 'out', playful],
+    [start, 'out', bold],
+    [plain, 'out', judge],
+    [playful, 'out', judge],
+    [bold, 'out', judge],
+    [judge, 'out', good],
+    [good, good.branches[0]!.id, polish],
+    [good, 'else', retry],
+    [polish, 'out', end],
+    [retry, 'out', end]
+  ])
+}
+
 const SAMPLE_BEES = `Honeybees live in colonies of tens of thousands. A single queen lays the eggs, while the workers gather food, build comb and defend the hive.
 
 Foragers tell each other where they found flowers with the waggle dance: its angle gives the direction relative to the sun, and its length the distance.
@@ -328,6 +381,7 @@ export const FLOW_TEMPLATES: FlowTemplate[] = [
   { id: 'router', title: 'Router', description: 'Classify with a schema, then branch to specialised segments', icon: 'i-lucide-split', create: routerFlow },
   { id: 'reflection', title: 'Draft, critique, revise', description: 'A loop that improves a draft until a reviewer is satisfied', icon: 'i-lucide-repeat', create: reflectionFlow },
   { id: 'perspectives', title: 'Several perspectives', description: 'Ask three ways at the same time, then weigh up the answers', icon: 'i-lucide-git-fork', create: perspectivesFlow },
+  { id: 'best', title: 'Best of three', description: 'Try three ways at once, score them, and branch on the best score', icon: 'i-lucide-gauge', create: bestOfThreeFlow },
   { id: 'map', title: 'Summarise in parts', description: 'Split a text, summarise every part at the same time, then combine', icon: 'i-lucide-git-merge', create: mapReduceFlow },
   { id: 'extraction', title: 'Structured extraction', description: 'Pull JSON matching a schema out of free text', icon: 'i-lucide-braces', create: extractionFlow }
 ]

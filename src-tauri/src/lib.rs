@@ -201,15 +201,45 @@ async fn vault_open<R: Runtime>(
     let slot = state.0.clone();
     blocking(move || {
         let mut slot = lock(&slot);
+        // Held open from before the page reloaded (the page asks to resume it,
+        // but may not have): close it so it can be opened again, with the password.
         if slot
             .as_ref()
             .is_some_and(|open| same_file(open.path(), &path))
+            && let Some(stale) = slot.take()
         {
-            return Err(CommandError::other("That workspace is already open."));
+            stale.close()?;
         }
         let (opened, contents) = Vault::open(&path, &password)?;
         adopt(&mut slot, opened);
         Ok(contents)
+    })
+    .await
+}
+
+/// The workspace that is open, for a page that has reloaded.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Resumed {
+    path: PathBuf,
+    contents: Contents,
+}
+
+/// A reload (in development, or the webview restarting the page) starts the
+/// page over, but the workspace stays open and unlocked here for the rest of
+/// this launch. The page picks it up again instead of finding it locked.
+#[tauri::command]
+async fn vault_resume(state: State<'_, VaultState>) -> CommandResult<Option<Resumed>> {
+    let slot = state.0.clone();
+    blocking(move || {
+        let slot = lock(&slot);
+        let Some(vault) = slot.as_ref() else {
+            return Ok(None);
+        };
+        Ok(Some(Resumed {
+            path: vault.path().to_owned(),
+            contents: vault.contents()?,
+        }))
     })
     .await
 }
@@ -308,6 +338,7 @@ pub fn run() {
             vault_probe,
             vault_create,
             vault_open,
+            vault_resume,
             vault_close,
             vault_write,
             vault_runs,

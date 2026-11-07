@@ -105,6 +105,11 @@ const nodeSchema = z.discriminatedUnion('kind', [
     saveAs: text(),
     memoryWrites: z.array(z.string()).default([]),
     showInputs: z.boolean().default(true),
+    score: z.object({
+      enabled: z.boolean().default(false),
+      min: z.number().int().default(1),
+      max: z.number().int().default(10)
+    }).prefault({}),
     ...merge
   }),
   z.object({
