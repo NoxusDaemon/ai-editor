@@ -2,7 +2,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { FLOW_TEMPLATES } from '~/lib/flow/templates'
 import type { GenerateRequest } from '~/services/llm'
-import { useFlowRunStore } from '~/stores/flowRun'
+import { RUN_HISTORY_LIMIT, useFlowRunStore } from '~/stores/flowRun'
+import { useVaultStore } from '~/stores/vault'
 import { useWorkspaceStore } from '~/stores/workspace'
 import { createFakeServices } from './fakes'
 
@@ -40,6 +41,39 @@ describe('flow run store', () => {
     expect(run.steps[1]!.text).toBe('General Kenobi')
     expect(run.state.transcript.map(m => m.content)).toEqual(['Hello there', 'General Kenobi'])
     expect(flowRun.nodeStates(session.id).get(run.steps[1]!.nodeId)).toMatchObject({ status: 'done', visits: 1 })
+  })
+
+  it('keeps every run in the workspace, to look back at later', async () => {
+    const services = setup()
+    const { llm, vault, files, workspace, flowRun, answerPasswords } = services
+    files.nextSave = 'C:/w.aivault'
+    answerPasswords('a long password')
+    await useVaultStore().create()
+    const session = workspace.addSession(template('conversation'))
+    const start = session.flow.nodes.find(n => n.kind === 'start')!
+    workspace.updateNode(session.id, start.id, { input: 'First' })
+    llm.generate.mockImplementation(async ({ onText, messages }: GenerateRequest) => {
+      onText(`Reply to ${messages.at(-1)!.content}`)
+      return { stopReason: 'eosFound' }
+    })
+
+    await flowRun.run(session.id)
+    const first = flowRun.runs[session.id]!.id
+    workspace.updateNode(session.id, start.id, { input: 'Second' })
+    await flowRun.run(session.id)
+    await vi.waitFor(() => expect(vault.vaults.get('C:/w.aivault')!.runs.size).toBe(2))
+
+    const history = await flowRun.loadHistory(session.id)
+    expect(history.map(item => [item.input, item.output, item.status])).toEqual([['Second', 'Reply to Second', 'done'], ['First', 'Reply to First', 'done']])
+
+    await flowRun.showRun(session.id, first)
+    expect(flowRun.displayed(session.id)).toMatchObject({ id: first, output: 'Reply to First' })
+    expect(flowRun.nodeStates(session.id).size).toBe(3)
+
+    await flowRun.deleteRun(session.id, first)
+    expect(flowRun.displayed(session.id)!.output).toBe('Reply to Second')
+    await vi.waitFor(() => expect(vault.vaults.get('C:/w.aivault')!.runs.size).toBe(1))
+    expect(RUN_HISTORY_LIMIT).toBeGreaterThan(1)
   })
 
   it('refuses to run a flow with errors, saying what is wrong', async () => {

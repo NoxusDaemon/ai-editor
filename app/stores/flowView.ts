@@ -9,6 +9,8 @@ export const useFlowViewStore = defineStore('flowView', () => {
   /** Where each session's canvas was panned and zoomed to, restored when switching back to it. */
   const viewports = ref<Record<string, ViewportTransform>>({})
   const runPanelOpen = ref(false)
+  /** The run shown full-size over the canvas. */
+  const runMaximized = ref(false)
   /** Asks the canvas to centre on a node (e.g. from the run panel); `n` makes repeats distinct. */
   const reveal = ref<{ sessionId: string, nodeId: string, n: number } | null>(null)
   /** Asks the canvas to fit everything in view, e.g. after its flow was replaced. */
@@ -36,5 +38,5 @@ export const useFlowViewStore = defineStore('flowView', () => {
     reveal.value = { sessionId, nodeId, n: (reveal.value?.n ?? 0) + 1 }
   }
 
-  return { focused, viewports, runPanelOpen, reveal, fit, focusedId, focus, unfocus, saveViewport, requestFit, revealNode }
+  return { focused, viewports, runPanelOpen, runMaximized, reveal, fit, focusedId, focus, unfocus, saveViewport, requestFit, revealNode }
 })

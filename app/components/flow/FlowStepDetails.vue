@@ -40,10 +40,25 @@
     </section>
 
     <section v-if="hasOutput">
-      <p class="mb-1 font-medium text-dimmed uppercase">
-        Output
-      </p>
-      <pre class="max-h-80 overflow-auto rounded bg-elevated p-2 whitespace-pre-wrap text-default">{{ outputText }}</pre>
+      <FlowMessage
+        v-if="step.kind === 'segment'"
+        role="assistant"
+        :text="step.status === 'running' ? step.text : step.text || outputText"
+        :streaming="step.status === 'running'"
+      >
+        <template
+          v-if="step.cached || step.model"
+          #meta
+        >
+          {{ step.cached ? 'Reused from an earlier run' : step.model }}
+        </template>
+      </FlowMessage>
+      <template v-else>
+        <p class="mb-1 font-medium text-dimmed uppercase">
+          Output
+        </p>
+        <pre class="max-h-80 overflow-auto rounded bg-elevated p-2 whitespace-pre-wrap text-default">{{ outputText }}</pre>
+      </template>
     </section>
 
     <section v-if="step.recalled?.length">

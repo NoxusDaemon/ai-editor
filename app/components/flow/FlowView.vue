@@ -28,6 +28,35 @@
         @add="kind => canvas?.addInView(kind)"
       />
 
+      <section
+        v-if="view.runMaximized"
+        class="absolute inset-0 z-40 flex flex-col bg-default"
+        aria-label="Run"
+        data-testid="run-full"
+      >
+        <header class="flex h-11 shrink-0 items-center gap-2 border-b border-default px-3">
+          <UIcon
+            name="i-lucide-workflow"
+            class="size-4 text-muted"
+          />
+          <span class="text-sm font-semibold text-highlighted">Run</span>
+          <UButton
+            label="Back to the flow"
+            icon="i-lucide-minimize-2"
+            color="neutral"
+            variant="ghost"
+            size="sm"
+            class="ms-auto"
+            data-testid="minimize-run"
+            @click="view.runMaximized = false"
+          />
+        </header>
+        <FlowRunView
+          :session-id="session.id"
+          full
+        />
+      </section>
+
       <div
         v-if="focusedNode"
         ref="overlay"
@@ -44,7 +73,7 @@
     </div>
 
     <FlowRunPanel
-      v-if="view.runPanelOpen"
+      v-if="view.runPanelOpen && !view.runMaximized"
       :session-id="session.id"
     />
   </div>
@@ -158,12 +187,14 @@ function switchTo(nodeId: string) {
 
 // Escape goes back to the flow, unless it is closing a menu or typing in a field.
 useEventListener(document, 'keydown', (event: KeyboardEvent) => {
-  if (event.key !== 'Escape' || event.defaultPrevented || !focusedNode.value) return
+  if (event.key !== 'Escape' || event.defaultPrevented || (!focusedNode.value && !view.runMaximized)) return
   const target = event.target as HTMLElement | null
   if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
   if (document.querySelector('[role="menu"], [data-reka-popper-content-wrapper], [role="alertdialog"], [role="dialog"][data-state="open"]')) return
   event.preventDefault()
-  void close()
+  // The full-size run sits above a zoomed-in node, so it closes first.
+  if (view.runMaximized) view.runMaximized = false
+  else void close()
 })
 
 defineExpose({ open, close })

@@ -1,14 +1,17 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { createBatcher, STREAM_FLUSH_MS } from '~/lib/batch'
+import { formatValue } from '~/lib/flow/expression'
 import { runFlow, type CachedReply, type RunDeps, type RunEvent, type RunResult, type RunSnapshot, type RunStep } from '~/lib/flow/engine'
 import type { Flow, StartNode } from '~/lib/flow/types'
 import { hasErrors, validateFlow } from '~/lib/flow/validate'
 import { errorMessage, useServices } from '~/services/container'
 import { useSettingsStore } from './settings'
+import { useVaultStore } from './vault'
 import { useWorkspaceStore } from './workspace'
 
 export interface FlowRun {
+  id: string
   sessionId: string
   /** Set for a run up to a segment (its Send): the segment's id. */
   until?: string
@@ -22,6 +25,29 @@ export interface FlowRun {
   error?: string
   /** Ask node waiting for an answer. */
   waitingNodeId: string | null
+}
+
+/** A saved run, as listed: enough to pick it without loading every step. */
+export interface RunSummary {
+  id: string
+  status: FlowRun['status']
+  startedAt: number
+  finishedAt?: number
+  /** The run's input, shortened. */
+  input: string
+  /** Its output, shortened. */
+  output: string
+  steps: number
+  /** For a segment's Send: the segment's title. */
+  until?: string
+}
+
+/** Runs kept per session; older ones are deleted. */
+export const RUN_HISTORY_LIMIT = 100
+
+const shorten = (text: string, length = 140) => {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat
 }
 
 export interface NodeRunState {
@@ -52,6 +78,13 @@ export const useFlowRunStore = defineStore('flowRun', () => {
   const runs = ref<Record<string, FlowRun>>({})
   const controllers = new Map<string, AbortController>()
   const embeddings = new Map<string, number[]>()
+  /** Saved runs per session, newest first, once listed. */
+  const history = ref<Record<string, RunSummary[]>>({})
+  /** An earlier run being looked at instead of the latest, per session. */
+  const viewed = ref<Record<string, FlowRun | null>>({})
+
+  /** The run the panel and canvas show: an earlier one being looked at, or the latest. */
+  const displayed = (sessionId: string): FlowRun | undefined => viewed.value[sessionId] ?? runs.value[sessionId]
   /** Replies by everything that was sent, per session. Runtime only. */
   const replies = new Map<string, Map<string, CachedReply>>()
 
@@ -79,7 +112,7 @@ export const useFlowRunStore = defineStore('flowRun', () => {
    */
   function nodeStates(sessionId: string): Map<string, NodeRunState> {
     const states = new Map<string, NodeRunState>()
-    for (const step of runs.value[sessionId]?.steps ?? []) {
+    for (const step of displayed(sessionId)?.steps ?? []) {
       const previous = states.get(step.nodeId)
       const shown = previous?.status === 'running' && step.status !== 'running' ? previous.step : step
       states.set(step.nodeId, { status: shown.status, visits: (previous?.visits ?? 0) + 1, step: shown })
@@ -131,7 +164,9 @@ export const useFlowRunStore = defineStore('flowRun', () => {
     options.signal?.addEventListener('abort', stopRun)
     if (options.signal?.aborted) controller.abort()
     controllers.set(sessionId, controller)
+    viewed.value[sessionId] = null
     runs.value[sessionId] = {
+      id: crypto.randomUUID(),
       sessionId,
       ...(options.until && { until: options.until }),
       status: 'running',
@@ -226,7 +261,74 @@ export const useFlowRunStore = defineStore('flowRun', () => {
       controllers.delete(sessionId)
       options.signal?.removeEventListener('abort', stopRun)
     }
+    void save(current, options.until ? workspace.findNode(sessionId, options.until)?.title : undefined)
     return result
+  }
+
+  // ── Saved runs ───────────────────────────────────────────────────────
+
+  async function loadHistory(sessionId: string): Promise<RunSummary[]> {
+    const vault = useVaultStore()
+    if (!vault.isOpen) return history.value[sessionId] ?? []
+    try {
+      const rows = await useServices().vault.runs(sessionId)
+      history.value[sessionId] = rows.flatMap((row) => {
+        try {
+          return [{ ...JSON.parse(row.summary) as Omit<RunSummary, 'id'>, id: row.id }]
+        } catch {
+          return []
+        }
+      })
+    } catch (error) {
+      useServices().dialogs.notify({ title: 'Could not list the saved runs', description: errorMessage(error), color: 'error' })
+    }
+    return history.value[sessionId] ?? []
+  }
+
+  /** Keeps a finished run in the workspace, encrypted with it, dropping the oldest beyond the limit. */
+  async function save(run: FlowRun, untilTitle?: string) {
+    const vault = useVaultStore()
+    if (!vault.isOpen) return
+    const known = history.value[run.sessionId] ?? await loadHistory(run.sessionId)
+    const summary: RunSummary = {
+      id: run.id,
+      status: run.status,
+      startedAt: run.startedAt,
+      ...(run.finishedAt && { finishedAt: run.finishedAt }),
+      input: shorten(run.input),
+      output: shorten(run.error ?? formatValue(run.output)),
+      steps: run.steps.length,
+      ...(untilTitle && { until: untilTitle })
+    }
+    const list = [summary, ...known.filter(item => item.id !== run.id)]
+    history.value[run.sessionId] = list.slice(0, RUN_HISTORY_LIMIT)
+    const { id: _id, ...stored } = summary
+    await vault.write([
+      { op: 'putRun', id: run.id, sessionId: run.sessionId, startedAt: run.startedAt, summary: JSON.stringify(stored), data: JSON.stringify(run) },
+      ...list.slice(RUN_HISTORY_LIMIT).map(old => ({ op: 'deleteRun' as const, id: old.id }))
+    ])
+  }
+
+  /** Shows a saved run instead of the latest; the latest's own id goes back to it. */
+  async function showRun(sessionId: string, id: string | null) {
+    if (!id || id === runs.value[sessionId]?.id) {
+      viewed.value[sessionId] = null
+      return
+    }
+    try {
+      const data = await useServices().vault.run(id)
+      if (!data) throw new Error('It is no longer in the workspace.')
+      viewed.value[sessionId] = { ...JSON.parse(data) as FlowRun, waitingNodeId: null }
+    } catch (error) {
+      useServices().dialogs.notify({ title: 'Could not open the run', description: errorMessage(error), color: 'error' })
+    }
+  }
+
+  async function deleteRun(sessionId: string, id: string) {
+    history.value[sessionId] = (history.value[sessionId] ?? []).filter(item => item.id !== id)
+    if (viewed.value[sessionId]?.id === id) viewed.value[sessionId] = null
+    if (runs.value[sessionId]?.id === id && !isRunning(sessionId)) clear(sessionId)
+    await useVaultStore().write([{ op: 'deleteRun', id }])
   }
 
   function stop(sessionId: string) {
@@ -238,8 +340,10 @@ export const useFlowRunStore = defineStore('flowRun', () => {
     else void run(sessionId)
   }
 
+  /** Stops showing the latest run (it stays in the saved runs). */
   function clear(sessionId: string) {
     if (!isRunning(sessionId)) runs.value = Object.fromEntries(Object.entries(runs.value).filter(([id]) => id !== sessionId))
+    viewed.value[sessionId] = null
   }
 
   // A different server may have different embedding models.
@@ -255,5 +359,11 @@ export const useFlowRunStore = defineStore('flowRun', () => {
     for (const id of replies.keys()) if (!alive.has(id)) replies.delete(id)
   })
 
-  return { runs, isRunning, nodeStates, embed, run, stop, toggle, clear }
+  // Another workspace has other runs.
+  watch(() => useVaultStore().file, () => {
+    history.value = {}
+    viewed.value = {}
+  })
+
+  return { runs, history, viewed, displayed, isRunning, nodeStates, embed, run, stop, toggle, clear, loadHistory, showRun, deleteRun }
 })

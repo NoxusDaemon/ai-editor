@@ -150,7 +150,8 @@ The **Variables** button in a node's editor lists what's available. Drag an item
 - The flow is checked first. Errors (such as an invalid expression, a broken schema, no Start, or duplicate keys) stop the run. Warnings (such as an unreachable node, or a cycle with no condition, loop or question) don't. Problems show on the cards and in the toolbar.
 - A run works on a copy of the flow, so editing during a run doesn't change it halfway.
 - **Step limit** (flow settings, default 200): a run stops after this many steps, counted across all paths, so a loop that never ends can't run forever.
-- The **run panel** shows:
+- **Every run is saved** in the workspace (encrypted with it), up to the last 100 per session. Pick an earlier one from the list at the top of the run panel to look at it again, steps and all; the canvas shows that run's path while you do. Runs can be deleted there too.
+- The **run panel** sits beside the canvas: drag its edge to resize it, pin it open or unpin it to fold it to a rail at the window edge, or open it **full-size** (⤢, Escape to go back) to read long replies. Replies show as messages in the same colours as the segment editor's blocks. It shows:
   - every step: what was sent, the streamed reply, reasoning, retrieved passages and scores, attempts, timing and tokens. Steps on paths running at the same time are indented and labelled with their path.
   - the conversation as it built up
   - the variables

@@ -30,5 +30,10 @@ export const useSettingsStore = defineStore('settings', () => {
     { mergeDefaults: true }
   )
 
-  return { lmStudioUrl, defaultModel, pinnedSidebars }
+  /** Side panels' widths in pixels, by panel. */
+  const panelWidths = useLocalStorage<Record<string, number>>('ai-editor:panel-widths', {})
+  /** The run panel stays open beside the canvas, rather than folding to the edge. */
+  const runPanelPinned = useLocalStorage('ai-editor:run-panel-pinned', true)
+
+  return { lmStudioUrl, defaultModel, pinnedSidebars, panelWidths, runPanelPinned }
 })
