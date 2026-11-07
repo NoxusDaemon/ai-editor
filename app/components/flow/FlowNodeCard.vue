@@ -216,7 +216,9 @@ const summary = computed(() => {
       if (current.mode === 'count') return `Repeat ${current.count} time${current.count === 1 ? '' : 's'}${current.parallel ? ', all at once' : ''}`
       if (current.mode === 'forEach') return `For each item in ${current.items || '…'}${current.parallel ? ', all at once' : ''}`
       return `While ${current.condition || '…'} (at most ${current.max})`
-    case 'set': return current.assignments.filter(a => a.name).map(a => `${a.name} = ${a.expression}`).join('\n') || 'No variables yet'
+    case 'set':
+      if (current.constant) return current.assignments.filter(a => a.name).map(a => `const.${a.name} = ${previewText(a.expression, 80)}`).join('\n') || 'No constants yet'
+      return current.assignments.filter(a => a.name).map(a => `${a.name} = ${a.expression}`).join('\n') || 'No variables yet'
     case 'ask': return previewText(current.prompt) || 'Asks for input'
     case 'recall':
     case 'remember': {

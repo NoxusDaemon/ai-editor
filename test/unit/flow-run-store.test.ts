@@ -43,6 +43,32 @@ describe('flow run store', () => {
     expect(flowRun.nodeStates(session.id).get(run.steps[1]!.nodeId)).toMatchObject({ status: 'done', visits: 1 })
   })
 
+  it('shows a session’s latest saved run again after the workspace is reopened', async () => {
+    const { llm, vault, files, workspace, flowRun, answerPasswords } = setup()
+    files.nextSave = 'C:/w.aivault'
+    answerPasswords('a long password')
+    const store = useVaultStore()
+    await store.create()
+    const session = workspace.addSession(template('conversation'))
+    workspace.updateNode(session.id, session.flow.nodes.find(n => n.kind === 'start')!.id, { input: 'Hello' })
+    llm.generate.mockImplementation(async ({ onText }: GenerateRequest) => {
+      onText('Saved reply')
+      return { stopReason: 'eosFound' }
+    })
+    await flowRun.run(session.id)
+    await vi.waitFor(() => expect(vault.vaults.get('C:/w.aivault')!.runs.size).toBe(1))
+
+    await store.close()
+    expect(flowRun.displayed(session.id)).toBeUndefined()
+    files.nextOpen = 'C:/w.aivault'
+    answerPasswords('a long password')
+    await store.open()
+
+    await vi.waitFor(() => expect(flowRun.displayed(session.id)).toMatchObject({ status: 'done', output: 'Saved reply' }))
+    expect(flowRun.nodeStates(session.id).size).toBe(3)
+    expect(llm.generate).toHaveBeenCalledTimes(1)
+  })
+
   it('applies edits made while it runs to the steps it hasn’t reached', async () => {
     const { llm, workspace, flowRun } = setup()
     const session = workspace.addSession(template('conversation'))

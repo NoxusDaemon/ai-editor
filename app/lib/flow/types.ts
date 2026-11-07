@@ -162,6 +162,12 @@ export interface Assignment {
 export interface SetNode extends StepBase {
   kind: 'set'
   assignments: Assignment[]
+  /**
+   * Constants instead of a step: not connected, worked out before the run
+   * starts, read anywhere as `const.<name>`. Each value is then text (a plain
+   * number is a number; `{{ }}` for other values) rather than an expression.
+   */
+  constant: boolean
 }
 
 /** Pauses the run and asks the person running it (human in the loop). */
@@ -380,7 +386,7 @@ const DEFAULTS: NodeDefaults = {
   }),
   condition: () => ({ branches: [{ id: createId(), label: '', expression: '' }], merge: createMergeSettings() }),
   loop: () => ({ mode: 'count', count: 3, condition: '', items: '', max: 10, parallel: false, merge: createMergeSettings() }),
-  set: () => ({ assignments: [{ id: createId(), name: '', expression: '' }], merge: createMergeSettings() }),
+  set: () => ({ assignments: [{ id: createId(), name: '', expression: '' }], constant: false, merge: createMergeSettings() }),
   ask: () => ({ prompt: '', saveAs: 'answer', addToConversation: true, merge: createMergeSettings() }),
   recall: () => ({ memoryId: '', mode: 'keyword', query: '{{input}}', limit: 5, embeddingModel: '', saveAs: '', merge: createMergeSettings() }),
   remember: () => ({ memoryId: '', mode: 'add', text: '{{last}}', merge: createMergeSettings() }),

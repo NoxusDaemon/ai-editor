@@ -123,7 +123,7 @@
           @click="run"
         />
       </UTooltip>
-      <UTooltip :text="view.runPanelOpen ? 'Hide the run' : 'Show the run: steps, conversation, variables'">
+      <UTooltip :text="view.runPanelOpen ? 'Hide the run' : 'Show the run: steps, conversation, variables, and earlier saved runs'">
         <UButton
           :icon="view.runPanelOpen ? 'i-lucide-panel-right-close' : 'i-lucide-panel-right-open'"
           color="neutral"

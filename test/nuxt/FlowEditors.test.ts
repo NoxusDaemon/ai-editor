@@ -85,6 +85,22 @@ describe('flow editors', () => {
     expect(workspace.findNode(session.id, set.id, 'set')!.assignments[0]).toMatchObject({ name: 'state', expression: '"review"' })
   })
 
+  it('switches a variables node to constants, unwiring it and turning its values into text', async () => {
+    const { workspace, session, node } = setup()
+    const set = node('set')
+    const start = session.flow.nodes.find(n => n.kind === 'start')!
+    workspace.connect(session.id, { source: start.id, sourceHandle: 'out', target: set.id })
+    workspace.updateNode(session.id, set.id, { assignments: [{ id: 'a', name: 'tone', expression: '"Be brief."' }] })
+    const wrapper = await mountInApp(FlowSetEditor, { sessionId: session.id, node: workspace.findNode(session.id, set.id, 'set')! })
+
+    await wrapper.findAll('[data-testid=set-mode] input, [data-testid=set-mode] button[role=radio]').at(-1)!.trigger('click')
+
+    const current = workspace.findNode(session.id, set.id, 'set')!
+    expect(current).toMatchObject({ constant: true, title: 'Constants', assignments: [{ name: 'tone', expression: 'Be brief.' }] })
+    expect(workspace.findFlow(session.id)!.edges.some(edge => edge.target === set.id)).toBe(false)
+    expect(wrapper.text()).toContain('{{const.tone}}')
+  })
+
   it('shows where paths meet, with settings for waiting and the conversation', async () => {
     const { workspace, session, node } = setup()
     const segment = session.flow.nodes.find(n => n.kind === 'segment')!

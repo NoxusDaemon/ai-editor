@@ -374,11 +374,34 @@ export const useFlowRunStore = defineStore('flowRun', () => {
     for (const id of replies.keys()) if (!alive.has(id)) replies.delete(id)
   })
 
-  // Another workspace has other runs.
-  watch(() => useVaultStore().file, () => {
-    history.value = {}
-    viewed.value = {}
-  })
+  /** Sessions whose latest saved run has been looked for since the workspace opened. */
+  const restored = new Set<string>()
+
+  /** Shows a session's latest saved run, so its results are there without running it again. */
+  async function restoreLatest(sessionId: string) {
+    try {
+      const [latest] = await loadHistory(sessionId)
+      if (!latest || runs.value[sessionId]) return
+      const data = await useServices().vault.run(latest.id)
+      // A run started meanwhile is newer.
+      if (!data || runs.value[sessionId]) return
+      runs.value[sessionId] = { ...JSON.parse(data) as FlowRun, waitingNodeId: null }
+    } catch {
+      // Not worth a message: the run can still be picked from the list, which reports problems.
+    }
+  }
+
+  // Another workspace has other runs. Each session shows its latest saved run once it is shown.
+  watch(() => [useVaultStore().file, workspace.activeId] as const, ([file, sessionId], previous) => {
+    if (previous && previous[0] !== file) {
+      history.value = {}
+      viewed.value = {}
+      restored.clear()
+    }
+    if (!file || !sessionId || restored.has(sessionId) || runs.value[sessionId]) return
+    restored.add(sessionId)
+    void restoreLatest(sessionId)
+  }, { immediate: true })
 
   return { runs, history, viewed, displayed, isRunning, nodeStates, embed, run, stop, toggle, clear, loadHistory, showRun, deleteRun }
 })

@@ -12,7 +12,7 @@ Click a node on the canvas to zoom into it and edit it at full size. A segment o
 | **Segment** | Sends messages to the model and records its reply. | next, *On error* |
 | **Condition** | Takes the first case whose expression is true. | one per case, *Else* |
 | **Loop** | Repeats a path a number of times, once per item in a list, or while an expression is true (with a safety limit). Connect the end of the path back to the loop. Count and for-each loops can run every iteration at the same time. | *Each time* (*Each, at once*), *Done* |
-| **Set variables** | Sets `vars.<name>` from expressions, e.g. a state machine's state, counters, or lists you build up. | next |
+| **Set variables** | Sets `vars.<name>` from expressions, e.g. a state machine's state, counters, or lists you build up. Switched to **Constants**, it isn't a step: see [Constants](#constants). | next (none as constants) |
 | **Ask user** | Pauses and asks whoever is running the flow (human in the loop). Declining stops the run. | next |
 | **Recall** | Reads a store memory: the latest entries, or the most relevant to a query (keyword or by meaning). Its output is the list of entries. | next |
 | **Remember** | Writes to a store memory: adds an entry, replaces every entry, or forgets entries that mention something. | next |
@@ -36,6 +36,17 @@ An output can lead to several places: connect it again to add another path. Remo
 - **Store memories**: for each store, *Reads* (its entries go into this segment's prompt, the same as connecting it to the segment) and *Writes* (the segment's output is added as an entry).
 - **Several connections into it**: it waits for the paths and, by default, gets a message listing what each produced, so it can compare, rank, pick or classify them, or score each one for a condition to branch on (see below).
 - **On error**: if something is connected to it, a failure (for example retries exhausted) goes down that path with `{{error}}` set, instead of stopping the run.
+
+### Constants
+
+Switch a **Set variables** node to **Constants** to define values every node can use, all run long, as `const.<name>`: a tone of voice for every segment, a word limit a condition checks, a list a loop goes through.
+
+- **Not connected**: a constants node has no inputs or outputs (switching to constants removes its connections) and can sit anywhere on the canvas. Its values are worked out before the run starts, so they are there from Start on, on every path.
+- **Values are text**, so a sentence needs no quotes. A value that is just a number is a number (`120`). `{{ }}` gives any other value (`{{["red", "green"]}}`) or one worked out from `{{input}}` or the constants before it (`{{upper(const.tone)}}`); with several constants nodes, the ones added first come first.
+- **Read them** in any template (`{{const.tone}}`) or expression (`len(last) > const.limit`). The Variables button lists them.
+- A constant that can't be worked out stops the run before it starts. Two constants with the same name are an error, and a reference to one that doesn't exist is a warning.
+- Editing a constant during a run applies to the steps not yet run, like any edit; while an edit doesn't work out yet, the run keeps the values it had.
+- Switching back to variables turns each value into an expression again (`Be brief.` becomes `"Be brief."`).
 
 ### Paths at the same time
 
@@ -150,6 +161,7 @@ Write `{{ … }}` in any message or template. Inside, use an **expression**:
 | `last` | Output of the previous step (a list where paths met). |
 | `inputs` | What arrived at this step: one item, or one per path where paths met. |
 | `paths.<name>` | The same, by the key of the step each path came from. |
+| `const.<name>` | Constants, the same all run long. |
 | `vars.<name>` | Variables from Set, Ask and "Save as". |
 | `nodes.<key>.output` / `.text` / `.visits` / `.error` / `.inputs` | Any node that has run. The key is shown on each card and can be renamed. |
 | `loop.index` / `loop.iteration` / `loop.item` / `loop.total` | The loop being run. |
@@ -179,7 +191,7 @@ The **Variables** button in a node's editor lists what's available. Drag an item
 - The flow is checked first. Errors (such as an invalid expression, a broken schema, no Start, or duplicate keys) stop the run. Warnings (such as an unreachable node, or a cycle with no condition, loop or question) don't. Problems show on the cards and in the toolbar.
 - **Editing while it runs**: changes apply to every step the run hasn't started yet. Each step reads the flow as it is when the run gets to it, and where a step goes next follows the connections as they are when it finishes, so you can rewrite a later segment's messages, change a condition or rewire what comes next while an earlier segment is still replying. A segment waiting for its turn with the model (when more paths run at once than *Model calls at once* allows) is read again when its turn comes, just before its request goes out. A step already sent to the model, or already running, carries on as it was. A step deleted before the run gets to it ends that path. The run isn't checked again for problems, so a half-typed expression in a step it reaches fails the run as it would at the start.
 - **Step limit** (flow settings, default 200): a run stops after this many steps, counted across all paths, so a loop that never ends can't run forever.
-- **Every run is saved** in the workspace (encrypted with it), up to the last 100 per session. Pick an earlier one from the list at the top of the run panel to look at it again, steps and all; the canvas shows that run's path while you do. Runs can be deleted there too.
+- **Every run is saved** in the workspace (encrypted with it), up to the last 100 per session. Opening a workspace shows each session's latest run again without running it: on the canvas, and in the run panel, which opens so earlier runs can be picked from its list. Pick an earlier one from the list at the top of the run panel to look at it again, steps and all; the canvas shows that run's path while you do. Runs can be deleted there too.
 - The **run panel** sits beside the canvas: drag its edge to resize it, pin it open or unpin it to fold it to a rail at the window edge, or open it **full-size** (⤢, Escape to go back) to read long replies. Replies show as messages in the same colours as the segment editor's blocks. It shows:
   - every step: what was sent, the streamed reply, reasoning, retrieved passages and scores, attempts, timing and tokens. Steps on paths running at the same time are indented and labelled with their path.
   - the conversation as it built up

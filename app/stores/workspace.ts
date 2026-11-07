@@ -287,7 +287,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     checkpoint(sessionId, `node:${nodeId}:${Object.keys(patch).sort().join(',')}`)
     Object.assign(node, patch)
     // Removing a branch, or switching a Parallel node's mode, removes the edges from handles that are gone.
-    if ('branches' in patch || 'mode' in patch) flow.edges = pruneEdges(flow)
+    if ('branches' in patch || 'mode' in patch || 'constant' in patch) flow.edges = pruneEdges(flow)
     if ('memory' in patch && node.kind === 'memory' && node.memory !== 'store') {
       for (const other of flow.nodes) {
         if (other.kind === 'segment') other.memoryWrites = other.memoryWrites.filter(id => id !== nodeId)

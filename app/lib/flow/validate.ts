@@ -2,6 +2,7 @@
  * Checks a flow before it runs: errors stop a run, warnings point at things
  * that are probably mistakes. Shown on the canvas as the flow is edited.
  */
+import { constantNames } from './constants'
 import { checkExpression, referencedPaths } from './expression'
 import { findNode, hasFlowInput, incomingEdges, isContextEdge, KEY_PATTERN } from './graph'
 import { parseSchema } from './json-schema'
@@ -33,6 +34,8 @@ function templatesOf(node: FlowNode): [string, string][] {
       return [['query', node.query], ['instructions', node.instructions]]
     case 'group':
       return [['system prompt', node.system]]
+    case 'set':
+      return node.constant ? node.assignments.filter(a => a.name.trim()).map(a => [a.name.trim(), a.expression]) : []
     default:
       return []
   }
@@ -48,7 +51,7 @@ function expressionsOf(node: FlowNode): [string, string][] {
       if (node.mode === 'forEach') return [['items', node.items]]
       return []
     case 'set':
-      return node.assignments.filter(a => a.name.trim()).map(a => [a.name.trim(), a.expression])
+      return node.constant ? [] : node.assignments.filter(a => a.name.trim()).map(a => [a.name.trim(), a.expression])
     default:
       return []
   }
@@ -112,6 +115,9 @@ export function validateFlow(flow: Flow): FlowIssue[] {
     keys.set(node.key, node)
   }
 
+  const constantCounts = new Map<string, number>()
+  for (const constant of constantNames(flow)) constantCounts.set(constant, (constantCounts.get(constant) ?? 0) + 1)
+
   // Reachability from Start along flow edges.
   const reachable = new Set<string>()
   const queue = starts.slice(0, 1).map(node => node.id)
@@ -130,6 +136,7 @@ export function validateFlow(flow: Flow): FlowIssue[] {
       for (const expression of templateExpressions(text)) {
         for (const path of referencedPaths(expression)) {
           if (path[0] === 'nodes' && path[1] && !keys.has(path[1])) add('warning', `${name(node)} refers to nodes.${path[1]}, but no node has that key.`, node)
+          if (path[0] === 'const' && path[1] && !constantCounts.has(path[1])) add('warning', `${name(node)} refers to const.${path[1]}, but there is no constant with that name.`, node)
         }
       }
     }
@@ -142,6 +149,7 @@ export function validateFlow(flow: Flow): FlowIssue[] {
       if (error) add('error', `${name(node)}, ${part}: ${error}`, node)
       for (const path of referencedPaths(expression)) {
         if (path[0] === 'nodes' && path[1] && !keys.has(path[1])) add('warning', `${name(node)} refers to nodes.${path[1]}, but no node has that key.`, node)
+        if (path[0] === 'const' && path[1] && !constantCounts.has(path[1])) add('warning', `${name(node)} refers to const.${path[1]}, but there is no constant with that name.`, node)
       }
     }
 
@@ -176,7 +184,9 @@ export function validateFlow(flow: Flow): FlowIssue[] {
         break
       case 'set':
         for (const assignment of node.assignments) {
-          if (assignment.name.trim() && !KEY_PATTERN.test(assignment.name.trim())) add('error', `${name(node)}: “${assignment.name}” is not a valid variable name.`, node)
+          const named = assignment.name.trim()
+          if (named && !KEY_PATTERN.test(named)) add('error', `${name(node)}: “${assignment.name}” is not a valid ${node.constant ? 'constant' : 'variable'} name.`, node)
+          if (node.constant && named && constantCounts.get(named)! > 1) add('error', `${name(node)}: there are two constants called “${named}”.`, node)
         }
         break
       case 'ask':

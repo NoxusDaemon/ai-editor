@@ -90,6 +90,13 @@ const props = defineProps<{ session: Session }>()
 
 const workspace = useWorkspaceStore()
 const view = useFlowViewStore()
+const flowRun = useFlowRunStore()
+
+// A saved run shown after opening the workspace comes with the panel to read it
+// and pick earlier runs from (a new run opens it from the toolbar).
+watch(() => flowRun.displayed(props.session.id)?.id, (id, before) => {
+  if (id && !before) view.runPanelOpen = true
+})
 
 const stage = useTemplateRef('stage')
 const overlay = useTemplateRef('overlay')

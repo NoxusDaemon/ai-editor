@@ -16,6 +16,7 @@
  *
  * Everything the run can see is in its scope:
  *   input       the run's input
+ *   const       constants (Set nodes with Constants on), worked out before the run starts
  *   vars        variables (Set and Ask nodes, segments' "save as")
  *   nodes.<key> { output, text, visits, error, inputs } for every node that has run
  *   last        the output of the previous step (a list, where paths met)
@@ -35,6 +36,7 @@
  * `RunDeps`, so the engine has no I/O of its own and is fully unit-tested.
  */
 import { isMessage, type ChatMessage, type GenerateStats } from '../blocks'
+import { ConstantError, evaluateConstants } from './constants'
 import { gatherContext, memoryText, type RecalledContext } from './context'
 import { evaluate, formatValue, truthy } from './expression'
 import { findNode, hasFlowInput, incomingEdges, nextEdges, pathNames, reachability, resolveSettings, type ResolvedSettings } from './graph'
@@ -366,6 +368,9 @@ export async function runFlow({ flow: initial, model, input, signal, until, late
   const canReach = (from: string, to: string) => reach.get(from)?.has(to) ?? false
   const leadsOn = (id: string) => !until || id === until || canReach(id, until)
 
+  /** Constants, worked out before the run starts and again after an edit. */
+  let constants: Record<string, unknown> = {}
+
   /** Picks up edits made since the last look. */
   function refresh() {
     const next = latestFlow?.()
@@ -373,6 +378,11 @@ export async function runFlow({ flow: initial, model, input, signal, until, late
     flow = next
     reach = reachability(flow)
     merging = mergingIn(flow)
+    try {
+      constants = evaluateConstants(flow, input)
+    } catch {
+      // A constant half-way through being edited: keep the values it had.
+    }
   }
 
   /** A node as it is now, or as it was if it has since been deleted (or changed kind). */
@@ -501,6 +511,7 @@ export async function runFlow({ flow: initial, model, input, signal, until, late
     const branch = f.branches.at(-1)
     return {
       input,
+      const: constants,
       vars: f.vars,
       nodes: f.results,
       last: f.last,
@@ -1337,6 +1348,12 @@ export async function runFlow({ flow: initial, model, input, signal, until, late
   }
   if (until && !leadsOn(starts[0]!.id)) {
     return finish('error', root, 'This segment is never reached from Start.')
+  }
+  try {
+    constants = evaluateConstants(flow, input)
+  } catch (error) {
+    if (error instanceof ConstantError) return finish('error', root, error.message)
+    throw error
   }
 
   live.add(root)

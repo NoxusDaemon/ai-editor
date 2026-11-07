@@ -33,15 +33,17 @@ export interface OutputHandle {
 /** Kinds that are steps of a run (have a flow input). */
 const FLOW_STEP_KINDS: ReadonlySet<NodeKind> = new Set(['segment', 'condition', 'loop', 'set', 'ask', 'recall', 'remember', 'end'])
 
-export const hasFlowInput = (node: FlowNode): node is StepNode => FLOW_STEP_KINDS.has(node.kind)
+/** Whether flow edges can lead into the node: a step (constants aren't one). */
+export const hasFlowInput = (node: FlowNode): node is StepNode => FLOW_STEP_KINDS.has(node.kind) && !(node.kind === 'set' && node.constant)
 export const acceptsContext = (node: FlowNode): boolean => node.kind === 'segment' || node.kind === 'group'
 export const isContextEdge = (edge: Pick<FlowEdge, 'sourceHandle'>): boolean => edge.sourceHandle === CONTEXT_HANDLE
 
 /** A node's output handles, in the order they are drawn. */
 export function outputHandles(node: FlowNode): OutputHandle[] {
   switch (node.kind) {
-    case 'start':
     case 'set':
+      return node.constant ? [] : [{ id: 'out', label: '' }]
+    case 'start':
     case 'ask':
     case 'recall':
     case 'remember':

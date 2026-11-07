@@ -133,6 +133,7 @@ const nodeSchema = z.discriminatedUnion('kind', [
     ...nodeBase,
     kind: z.literal('set'),
     assignments: z.array(z.object({ id: idSchema, name: text(), expression: text() })).default([]),
+    constant: z.boolean().default(false),
     ...merge
   }),
   z.object({ ...nodeBase, ...merge, kind: z.literal('ask'), prompt: text(), saveAs: text(), addToConversation: z.boolean().default(true) }),

@@ -53,6 +53,7 @@
 </template>
 
 <script setup lang="ts">
+import { constantNames } from '~/lib/flow/constants'
 import { FUNCTION_NAMES } from '~/lib/flow/expression'
 import type { Flow } from '~/lib/flow/types'
 import { SNIPPET_MIME } from '~/utils/snippets'
@@ -65,9 +66,9 @@ const sections = computed(() => {
   const vars = new Set<string>()
   for (const node of props.flow.nodes) {
     if ((node.kind === 'segment' || node.kind === 'ask' || node.kind === 'recall') && node.saveAs.trim()) vars.add(node.saveAs.trim())
-    if (node.kind === 'set') node.assignments.forEach(a => a.name.trim() && vars.add(a.name.trim()))
+    if (node.kind === 'set' && !node.constant) node.assignments.forEach(a => a.name.trim() && vars.add(a.name.trim()))
   }
-  const steps = props.flow.nodes.filter(node => ['segment', 'condition', 'loop', 'set', 'ask', 'recall', 'remember', 'start'].includes(node.kind))
+  const steps = props.flow.nodes.filter(node => ['segment', 'condition', 'loop', 'set', 'ask', 'recall', 'remember', 'start'].includes(node.kind) && !(node.kind === 'set' && node.constant))
   const memories = props.flow.nodes.filter(node => node.kind === 'memory')
   const hasLoop = props.flow.nodes.some(node => node.kind === 'loop')
   // Paths run at the same time where an output has several connections.
@@ -84,6 +85,7 @@ const sections = computed(() => {
         { ref: 'error', description: 'The latest error, on an “On error” path' }
       ]
     },
+    { title: 'Constants', items: constantNames(props.flow).map(name => ({ ref: `const.${name}`, description: 'The same all run long' })) },
     { title: 'Variables', items: [...vars].map(name => ({ ref: `vars.${name}`, description: 'Set by a step' })) },
     {
       title: 'Steps',
