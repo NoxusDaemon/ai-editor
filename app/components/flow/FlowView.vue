@@ -1,6 +1,7 @@
 <template>
-  <!-- `isolate` keeps the zoomed-in editor's z-index from covering the snippet sidebars. -->
-  <div class="isolate flex min-h-0">
+  <!-- `isolate` keeps the zoomed-in editor's z-index from covering the snippet sidebars;
+       `relative overflow-hidden` keeps a folded run panel sliding in and out within the flow view. -->
+  <div class="relative isolate flex min-h-0 overflow-hidden">
     <div
       ref="stage"
       class="relative min-w-0 flex-1 overflow-hidden"

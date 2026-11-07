@@ -34,7 +34,7 @@
 
   <aside
     ref="panel"
-    class="relative flex shrink-0 flex-col border-default bg-default"
+    class="flex shrink-0 flex-col border-default bg-default"
     :class="panelClass"
     :style="{ width: `${width}px` }"
     :inert="!pinned && !open"
@@ -164,7 +164,9 @@ const open = computed(() => hovered.value || clicked.value || resizing.value || 
 
 const panelClass = computed(() => {
   const left = props.side === 'left'
-  if (pinned.value) return left ? 'border-e' : 'border-s'
+  // Only one position class at a time: with both, `relative` wins in Tailwind's order and the
+  // folded panel would keep taking up room beside the canvas.
+  if (pinned.value) return ['relative', left ? 'border-e' : 'border-s']
   return [
     'absolute inset-y-0 z-30 transition-transform duration-200 ease-out',
     left ? 'left-8 border-e' : 'right-8 border-s',
