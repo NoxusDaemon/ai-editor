@@ -31,7 +31,7 @@ export interface OutputHandle {
 }
 
 /** Kinds that are steps of a run (have a flow input). */
-const FLOW_STEP_KINDS: ReadonlySet<NodeKind> = new Set(['segment', 'condition', 'loop', 'set', 'ask', 'end'])
+const FLOW_STEP_KINDS: ReadonlySet<NodeKind> = new Set(['segment', 'condition', 'loop', 'set', 'ask', 'recall', 'remember', 'end'])
 
 export const hasFlowInput = (node: FlowNode): node is StepNode => FLOW_STEP_KINDS.has(node.kind)
 export const acceptsContext = (node: FlowNode): boolean => node.kind === 'segment' || node.kind === 'group'
@@ -43,6 +43,8 @@ export function outputHandles(node: FlowNode): OutputHandle[] {
     case 'start':
     case 'set':
     case 'ask':
+    case 'recall':
+    case 'remember':
       return [{ id: 'out', label: '' }]
     case 'segment':
       return [{ id: 'out', label: '' }, { id: 'error', label: 'On error' }]
@@ -265,6 +267,7 @@ export function copyNodes(flow: Flow, nodes: readonly FlowNode[], taken: Iterabl
       copy.blocks = copyBlocks(copy.blocks)
       copy.memoryWrites = copy.memoryWrites.map(id => ids.get(id) ?? id)
     }
+    if (copy.kind === 'recall' || copy.kind === 'remember') copy.memoryId = ids.get(copy.memoryId) ?? copy.memoryId
     return copy
   })
   const edges = flow.edges

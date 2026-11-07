@@ -60,6 +60,24 @@ export const NODE_META: Record<NodeKind, NodeMeta> = {
     description: 'Pauses the run for an answer (human in the loop)',
     section: 'Steps'
   },
+  recall: {
+    label: 'Recall',
+    icon: 'i-lucide-database-zap',
+    tone: 'text-secondary',
+    accent: 'border-t-secondary',
+    swatch: 'var(--ui-secondary)',
+    description: 'Reads entries from a store memory: the latest, or the most relevant',
+    section: 'Steps'
+  },
+  remember: {
+    label: 'Remember',
+    icon: 'i-lucide-database-backup',
+    tone: 'text-secondary',
+    accent: 'border-t-secondary',
+    swatch: 'var(--ui-secondary)',
+    description: 'Adds, replaces or forgets entries in a store memory',
+    section: 'Steps'
+  },
   end: {
     label: 'End',
     icon: 'i-lucide-flag',

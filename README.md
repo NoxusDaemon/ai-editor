@@ -23,7 +23,7 @@ Built with Nuxt 4, Nuxt UI 4, Pinia, Vue Flow and Tauri 2. See [docs/FLOWS.md](d
   - Cycles are allowed, with a step limit as a safety net.
   - A small, safe expression language (no `eval`) for conditions and placeholders.
 - **Groups** – containers whose system prompt, model, sampling, context and setup-only settings apply to every segment inside, nested groups included. Memory and knowledge placed in a group feed everything in it.
-- **Memory** – notes, the recent conversation, or a store of facts that segments write. A store can keep its entries between runs, saved (and encrypted) with the workspace. Markers in a zoomed-in segment show where memory and knowledge go into its prompt and what they hold, or what they recalled in the last run.
+- **Memory** – notes, the recent conversation, or a store of facts. Each segment has *Reads* and *Writes* switches for every store, and **Recall** and **Remember** steps search a store (latest, keyword or by meaning) and add, replace or forget entries. A store can keep its entries between runs, saved (and encrypted) with the workspace; undo never rolls them back. Markers in a zoomed-in segment show where memory and knowledge go into its prompt and what they hold, or what they recalled in the last run.
 - **Knowledge (RAG)**
   - Import or paste documents.
   - Chunking with overlap.

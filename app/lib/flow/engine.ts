@@ -30,7 +30,7 @@ import { gatherContext, memoryText, type RecalledContext } from './context'
 import { evaluate, formatValue, truthy } from './expression'
 import { findNode, hasFlowInput, incomingEdges, nextEdges, reachability, resolveSettings, type ResolvedSettings } from './graph'
 import { extractJson, parseSchema, validateJson } from './json-schema'
-import type { Chunk, RetrievalHit } from './retrieval'
+import { bm25, cosine, terms, type Chunk, type RetrievalHit } from './retrieval'
 import { renderTemplate, renderValue } from './template'
 import type {
   AskNode,
@@ -41,6 +41,8 @@ import type {
   FlowNode,
   LoopNode,
   NodeKind,
+  RecallNode,
+  RememberNode,
   SegmentNode,
   SetNode,
   StepNode
@@ -804,6 +806,70 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
     return 'out'
   }
 
+  /** The store memory a Recall or Remember step uses. */
+  function storeOf(node: RecallNode | RememberNode) {
+    const store = findNode(flow, node.memoryId)
+    if (store?.kind !== 'memory' || store.memory !== 'store') throw new FlowError(`"${label(node)}" has no store memory to use.`)
+    return store
+  }
+
+  async function runRecall(f: Frame, node: RecallNode, step: RunStep): Promise<string> {
+    const store = storeOf(node)
+    const entries = (f.memory.get(store.id) ?? []).map(entry => entry.text)
+    const query = renderTemplate(node.query, scope(f)).trim()
+    const limit = Math.max(1, Math.floor(node.limit) || 1)
+    let found: string[]
+    let how: string
+    if (!query || node.mode === 'recent' || !entries.length) {
+      found = entries.slice(-limit)
+      how = 'the latest'
+    } else {
+      let scores: number[]
+      if (node.mode === 'semantic') {
+        const model = node.embeddingModel.trim()
+        const [queryVector, ...vectors] = await embedTexts(f, model, [query, ...entries])
+        throwIfStopped(f)
+        scores = vectors.map(vector => cosine(queryVector!, vector))
+      } else {
+        scores = bm25(terms(query), entries.map(entry => terms(entry)))
+      }
+      found = scores
+        .map((score, index) => ({ score, index }))
+        .filter(({ score }) => node.mode === 'semantic' || score > 0)
+        .sort((a, b) => b.score - a.score || b.index - a.index)
+        .slice(0, limit)
+        .map(({ index }) => entries[index]!)
+      how = 'the most relevant'
+    }
+    record(f, node, found, found.map(entry => `- ${entry}`).join('\n'))
+    if (node.saveAs.trim()) setVar(f, node.saveAs.trim(), found)
+    emit({ type: 'update', stepId: step.id, patch: { output: found, detail: `${plural(found.length, 'entry', 'entries')}, ${how} of ${entries.length} in “${label(store)}”` } })
+    return 'out'
+  }
+
+  function runRemember(f: Frame, node: RememberNode, step: RunStep): string {
+    const store = storeOf(node)
+    const text = renderTemplate(node.text, scope(f)).trim()
+    const entries = f.memory.get(store.id) ?? []
+    f.memory.set(store.id, entries)
+    let detail: string
+    let output: unknown = text
+    if (node.mode === 'forget') {
+      const needle = text.toLowerCase()
+      const kept = needle ? entries.filter(entry => !entry.text.toLowerCase().includes(needle)) : entries
+      output = entries.length - kept.length
+      entries.splice(0, entries.length, ...kept)
+      detail = `Forgot ${plural(output as number, 'entry', 'entries')}`
+    } else {
+      if (node.mode === 'replace') entries.splice(0)
+      if (text) writeMemory(f, store.id, text)
+      detail = node.mode === 'replace' ? 'Replaced every entry' : text ? 'Added an entry' : 'Nothing to add'
+    }
+    record(f, node, output)
+    emit({ type: 'update', stepId: step.id, patch: { output, detail: `${detail} in “${label(store)}”` } })
+    return 'out'
+  }
+
   function runEnd(f: Frame, node: EndNode, step: RunStep) {
     const output = renderValue(node.output.trim() || '{{last}}', scope(f))
     record(f, node, output)
@@ -1109,6 +1175,12 @@ export async function runFlow({ flow, model, input, signal, until }: RunInput, d
               break
             case 'ask':
               handle = await runAsk(f, node, step)
+              break
+            case 'recall':
+              handle = await runRecall(f, node, step)
+              break
+            case 'remember':
+              handle = runRemember(f, node, step)
               break
             case 'end':
               runEnd(f, node, step)

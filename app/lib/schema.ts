@@ -22,6 +22,8 @@ import {
   LOOP_MODES,
   MEMORY_TYPES,
   MERGE_WAITS,
+  RECALL_MODES,
+  REMEMBER_MODES,
   PLACEMENTS,
   SEARCH_MODES
 } from './flow/types'
@@ -129,6 +131,18 @@ const nodeSchema = z.discriminatedUnion('kind', [
     ...merge
   }),
   z.object({ ...nodeBase, ...merge, kind: z.literal('ask'), prompt: text(), saveAs: text(), addToConversation: z.boolean().default(true) }),
+  z.object({
+    ...nodeBase,
+    ...merge,
+    kind: z.literal('recall'),
+    memoryId: text(),
+    mode: z.enum(RECALL_MODES).default('keyword'),
+    query: text(),
+    limit: count(5, 1),
+    embeddingModel: text(),
+    saveAs: text()
+  }),
+  z.object({ ...nodeBase, ...merge, kind: z.literal('remember'), memoryId: text(), mode: z.enum(REMEMBER_MODES).default('add'), text: text() }),
   // v4 only: migrated by `migrateParallelNodes`.
   z.object({
     ...nodeBase,

@@ -108,24 +108,10 @@
             @update:model-value="saveAs => update({ saveAs: String(saveAs).trim() })"
           />
         </UFormField>
-        <UFormField
-          label="Write to memory"
-          help="Appends the output to store memories, e.g. facts to remember between runs."
-        >
-          <USelectMenu
-            :model-value="node.memoryWrites"
-            :items="storeItems"
-            value-key="value"
-            multiple
-            placeholder="No memories"
-            class="w-full"
-            @update:model-value="ids => update({ memoryWrites: ids as string[] })"
-          >
-            <template #empty>
-              <span class="text-xs">Add a Memory node of type “Store” first.</span>
-            </template>
-          </USelectMenu>
-        </UFormField>
+        <FlowMemoryAccess
+          :session-id="sessionId"
+          :node="node"
+        />
       </FlowSection>
 
       <FlowContextSources
@@ -177,10 +163,6 @@ const presetItems = computed<DropdownMenuItem[]>(() => SCHEMA_PRESETS.map(preset
 })))
 
 const saveAsError = computed(() => props.node.saveAs && !KEY_PATTERN.test(props.node.saveAs) ? 'Use letters, digits and _.' : undefined)
-
-const storeItems = computed(() => (workspace.findFlow(props.sessionId)?.nodes ?? [])
-  .filter(node => node.kind === 'memory' && node.memory === 'store')
-  .map(node => ({ label: node.title, value: node.id })))
 
 const lastStep = computed(() => flowRun.nodeStates(props.sessionId).get(props.node.id)?.step)
 </script>

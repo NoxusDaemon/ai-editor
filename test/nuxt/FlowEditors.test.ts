@@ -75,6 +75,22 @@ describe('flow editors', () => {
     expect(current().showInputs).toBe(false)
   })
 
+  it('switches a segment reading and writing each store memory', async () => {
+    const { workspace, session, node } = setup()
+    const segment = session.flow.nodes.find(n => n.kind === 'segment')!
+    const facts = node('memory')
+    workspace.updateNode(session.id, facts.id, { memory: 'store' })
+    const wrapper = await mountInApp(FlowNodeFocus, { sessionId: session.id, node: segment })
+    const flow = () => workspace.findFlow(session.id)!
+
+    await toggle(wrapper, `reads-${facts.key}`)
+    expect(flow().edges.some(e => e.source === facts.id && e.target === segment.id && e.sourceHandle === 'ctx')).toBe(true)
+    await toggle(wrapper, `writes-${facts.key}`)
+    expect(workspace.findSegment(session.id, segment.id)!.memoryWrites).toEqual([facts.id])
+    await toggle(wrapper, `reads-${facts.key}`)
+    expect(flow().edges.some(e => e.source === facts.id)).toBe(false)
+  })
+
   it('runs a loop’s iterations at the same time when asked', async () => {
     const { workspace, session, node } = setup()
     const loop = node('loop')

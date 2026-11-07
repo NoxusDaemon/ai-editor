@@ -137,6 +137,11 @@
         :session-id="sessionId"
         :node="node"
       />
+      <FlowMemoryStepEditor
+        v-else-if="node.kind === 'recall' || node.kind === 'remember'"
+        :session-id="sessionId"
+        :node="node"
+      />
       <FlowStartEditor
         v-else-if="node.kind === 'start'"
         :session-id="sessionId"

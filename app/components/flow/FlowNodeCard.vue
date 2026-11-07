@@ -218,6 +218,12 @@ const summary = computed(() => {
       return `While ${current.condition || '…'} (at most ${current.max})`
     case 'set': return current.assignments.filter(a => a.name).map(a => `${a.name} = ${a.expression}`).join('\n') || 'No variables yet'
     case 'ask': return previewText(current.prompt) || 'Asks for input'
+    case 'recall':
+    case 'remember': {
+      const store = workspace.findNode(flowContext.sessionId, current.memoryId, 'memory')?.title ?? 'no memory chosen'
+      if (current.kind === 'recall') return `${current.mode === 'recent' ? 'Latest' : current.mode === 'keyword' ? 'Keyword' : 'Semantic'} ${current.limit} from ${store}`
+      return `${current.mode === 'add' ? 'Adds to' : current.mode === 'replace' ? 'Replaces all in' : 'Forgets from'} ${store}: ${previewText(current.text) || '…'}`
+    }
     case 'end': return `Result: ${current.output || '{{last}}'}`
     case 'memory':
       if (current.memory === 'buffer') return `The last ${current.window} messages of the conversation`

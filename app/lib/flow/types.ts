@@ -20,7 +20,7 @@ export interface Position {
   y: number
 }
 
-export const NODE_KINDS = ['start', 'segment', 'condition', 'loop', 'set', 'ask', 'end', 'memory', 'knowledge', 'group', 'note'] as const
+export const NODE_KINDS = ['start', 'segment', 'condition', 'loop', 'set', 'ask', 'recall', 'remember', 'end', 'memory', 'knowledge', 'group', 'note'] as const
 export type NodeKind = (typeof NODE_KINDS)[number]
 
 /** How much of the conversation so far a segment sees. */
@@ -157,6 +157,35 @@ export interface AskNode extends StepBase {
   addToConversation: boolean
 }
 
+export const RECALL_MODES = ['recent', 'keyword', 'semantic'] as const
+export type RecallMode = (typeof RECALL_MODES)[number]
+
+/** Reads entries from a store memory: the latest, or those most relevant to a query. */
+export interface RecallNode extends StepBase {
+  kind: 'recall'
+  /** The store memory to read. */
+  memoryId: string
+  mode: RecallMode
+  /** What to look for (templated); empty reads the latest entries. */
+  query: string
+  limit: number
+  /** LM Studio embedding model for semantic recall. */
+  embeddingModel: string
+  saveAs: string
+}
+
+export const REMEMBER_MODES = ['add', 'replace', 'forget'] as const
+export type RememberMode = (typeof REMEMBER_MODES)[number]
+
+/** Writes to a store memory: adds an entry, replaces every entry, or forgets entries that mention something. */
+export interface RememberNode extends StepBase {
+  kind: 'remember'
+  memoryId: string
+  mode: RememberMode
+  /** The entry (templated), or for "forget", the text entries to forget contain. */
+  text: string
+}
+
 export interface EndNode extends StepBase {
   kind: 'end'
   /** The run's result. A single `{{expression}}` keeps its value as is (e.g. an object). */
@@ -239,6 +268,8 @@ export type FlowNode
     | LoopNode
     | SetNode
     | AskNode
+    | RecallNode
+    | RememberNode
     | EndNode
     | MemoryNode
     | KnowledgeNode
@@ -282,6 +313,8 @@ export const DEFAULT_TITLES: Record<NodeKind, string> = {
   loop: 'Loop',
   set: 'Set variables',
   ask: 'Ask user',
+  recall: 'Recall',
+  remember: 'Remember',
   end: 'End',
   memory: 'Memory',
   knowledge: 'Knowledge',
@@ -332,6 +365,8 @@ const DEFAULTS: NodeDefaults = {
   loop: () => ({ mode: 'count', count: 3, condition: '', items: '', max: 10, parallel: false, merge: createMergeSettings() }),
   set: () => ({ assignments: [{ id: createId(), name: '', expression: '' }], merge: createMergeSettings() }),
   ask: () => ({ prompt: '', saveAs: 'answer', addToConversation: true, merge: createMergeSettings() }),
+  recall: () => ({ memoryId: '', mode: 'keyword', query: '{{input}}', limit: 5, embeddingModel: '', saveAs: '', merge: createMergeSettings() }),
+  remember: () => ({ memoryId: '', mode: 'add', text: '{{last}}', merge: createMergeSettings() }),
   end: () => ({ output: '{{last}}', merge: createMergeSettings() }),
   memory: () => ({
     memory: 'notes',
@@ -387,4 +422,4 @@ export function createEdge(source: string, sourceHandle: string, target: string)
 export const isContextNode = (node: FlowNode): node is ContextNode => node.kind === 'memory' || node.kind === 'knowledge'
 
 /** Nodes a run steps through. */
-export type StepNode = SegmentNode | ConditionNode | LoopNode | SetNode | AskNode | EndNode
+export type StepNode = SegmentNode | ConditionNode | LoopNode | SetNode | AskNode | RecallNode | RememberNode | EndNode

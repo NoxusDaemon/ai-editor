@@ -151,6 +151,20 @@ describe('workspace store', () => {
     expect(flow().edges.filter(e => e.source === start.id).map(e => e.target)).toEqual([segment.id, extra.id])
   })
 
+  it('keeps what runs wrote to memory when undoing an edit', () => {
+    const { workspace, session, flow } = setup()
+    const facts = workspace.addNode(session.id, 'memory', { x: 0, y: 0 })!
+    workspace.updateNode(session.id, facts.id, { memory: 'store' })
+    workspace.renameSession(session.id, 'Before')
+    workspace.updateFlowSettings(session.id, { system: 'An edit to undo' })
+    workspace.saveMemoryEntries(session.id, { [facts.id]: ['Learned in a run'] })
+
+    workspace.undo(session.id)
+
+    expect(flow().settings.system).toBe('')
+    expect(workspace.findNode(session.id, facts.id, 'memory')!.entries).toEqual(['Learned in a run'])
+  })
+
   it('renames keys only to free, valid identifiers', () => {
     const { workspace, session, segment } = setup()
     expect(workspace.setKey(session.id, segment.id, 'draft')).toBe(true)

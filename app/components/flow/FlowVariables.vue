@@ -64,10 +64,10 @@ const { copy } = useCopyButton()
 const sections = computed(() => {
   const vars = new Set<string>()
   for (const node of props.flow.nodes) {
-    if ((node.kind === 'segment' || node.kind === 'ask') && node.saveAs.trim()) vars.add(node.saveAs.trim())
+    if ((node.kind === 'segment' || node.kind === 'ask' || node.kind === 'recall') && node.saveAs.trim()) vars.add(node.saveAs.trim())
     if (node.kind === 'set') node.assignments.forEach(a => a.name.trim() && vars.add(a.name.trim()))
   }
-  const steps = props.flow.nodes.filter(node => ['segment', 'condition', 'loop', 'set', 'ask', 'start'].includes(node.kind))
+  const steps = props.flow.nodes.filter(node => ['segment', 'condition', 'loop', 'set', 'ask', 'recall', 'remember', 'start'].includes(node.kind))
   const memories = props.flow.nodes.filter(node => node.kind === 'memory')
   const hasLoop = props.flow.nodes.some(node => node.kind === 'loop')
   // Paths run at the same time where an output has several connections.

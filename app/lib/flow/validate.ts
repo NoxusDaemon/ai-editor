@@ -21,6 +21,10 @@ function templatesOf(node: FlowNode): [string, string][] {
       return node.blocks.flatMap((block, i) => block.kind === 'message' ? [[`message ${i + 1}`, block.content] as [string, string]] : [])
     case 'ask':
       return [['question', node.prompt]]
+    case 'recall':
+      return [['query', node.query]]
+    case 'remember':
+      return [['text', node.text]]
     case 'end':
       return [['output', node.output]]
     case 'memory':
@@ -172,13 +176,25 @@ export function validateFlow(flow: Flow): FlowIssue[] {
       case 'ask':
         if (node.saveAs.trim() && !KEY_PATTERN.test(node.saveAs.trim())) add('error', `${name(node)}: “${node.saveAs}” is not a valid variable name.`, node)
         break
+      case 'recall':
+      case 'remember': {
+        const store = findNode(flow, node.memoryId)
+        if (store?.kind !== 'memory' || store.memory !== 'store') add('error', `${name(node)}: choose a store memory to ${node.kind === 'recall' ? 'read' : 'write to'}.`, node)
+        if (node.kind === 'recall') {
+          if (node.mode === 'semantic' && !node.embeddingModel.trim()) add('error', `${name(node)} uses semantic recall, which needs an embedding model.`, node)
+          if (node.saveAs.trim() && !KEY_PATTERN.test(node.saveAs.trim())) add('error', `${name(node)}: “${node.saveAs}” is not a valid variable name.`, node)
+        } else if (!node.text.trim() && node.mode !== 'replace') {
+          add('warning', `${name(node)} has nothing to ${node.mode === 'forget' ? 'forget' : 'remember'}.`, node)
+        }
+        break
+      }
       case 'knowledge':
         if (node.search !== 'keyword' && !node.embeddingModel.trim()) add('error', `${name(node)} uses ${node.search} search, which needs an embedding model.`, node)
         if (!node.documents.some(doc => doc.text.trim())) add('warning', `${name(node)} has no documents.`, node)
         if (!flow.edges.some(edge => edge.source === node.id) && !node.parentId) add('warning', `${name(node)} isn't connected to a segment or inside a group, so nothing uses it.`, node)
         break
       case 'memory':
-        if (!flow.edges.some(edge => edge.source === node.id) && !node.parentId && !flow.nodes.some(n => n.kind === 'segment' && n.memoryWrites.includes(node.id))) {
+        if (!flow.edges.some(edge => edge.source === node.id) && !node.parentId && !flow.nodes.some(n => (n.kind === 'segment' && n.memoryWrites.includes(node.id)) || ((n.kind === 'recall' || n.kind === 'remember') && n.memoryId === node.id))) {
           add('warning', `${name(node)} isn't connected to a segment or inside a group, so nothing uses it.`, node)
         }
         break

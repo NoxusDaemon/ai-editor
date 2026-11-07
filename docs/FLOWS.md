@@ -14,6 +14,8 @@ Click a node on the canvas to zoom into it and edit it at full size. A segment o
 | **Loop** | Repeats a path a number of times, once per item in a list, or while an expression is true (with a safety limit). Connect the end of the path back to the loop. Count and for-each loops can run every iteration at the same time. | *Each time* (*Each, at once*), *Done* |
 | **Set variables** | Sets `vars.<name>` from expressions, e.g. a state machine's state, counters, or lists you build up. | next |
 | **Ask user** | Pauses and asks whoever is running the flow (human in the loop). Declining stops the run. | next |
+| **Recall** | Reads a store memory: the latest entries, or the most relevant to a query (keyword or by meaning). Its output is the list of entries. | next |
+| **Remember** | Writes to a store memory: adds an entry, replaces every entry, or forgets entries that mention something. | next |
 | **End** | Finishes the run with a result (`{{last}}` by default). | none |
 | **Memory** | Not a step. Injected into the segments it is connected to, or into every segment of the group it sits in. | context |
 | **Knowledge** | Not a step. Documents to retrieve passages from (RAG), injected like memory. | context |
@@ -31,7 +33,7 @@ An output can lead to several places: connect it again to add another path. Remo
 - **Setup only**: the segment runs, but neither its messages nor its reply stay in the conversation. Its output is still available to later steps as `{{nodes.<key>.output}}`. Use it for planning, query rewriting, classification and critique steps.
 - **Structured output**: a JSON Schema the reply must match. LM Studio constrains generation to it where the model supports that, and the schema is also described in the system prompt. Replies are parsed (a ```` ```json ```` fence or surrounding prose is fine) and validated. If a reply doesn't match, the model is shown the problems and asked again, up to *Retries* times. The parsed value is the output, so conditions can read fields, e.g. `nodes.classify.output.category`.
 - **Save as variable** also stores the output in `vars.<name>`.
-- **Write to memory** appends the output to store memories.
+- **Store memories**: for each store, *Reads* (its entries go into this segment's prompt, the same as connecting it to the segment) and *Writes* (the segment's output is added as an entry).
 - **Several connections into it**: it waits for the paths and, by default, gets a message listing what each produced, so it can compare, rank, pick or classify them (see below).
 - **On error**: if something is connected to it, a failure (for example retries exhausted) goes down that path with `{{error}}` set, instead of stopping the run.
 
@@ -69,7 +71,15 @@ Drag a node onto a group to put it inside, and drag it out to take it out. Selec
 | --- | --- |
 | **Notes** | Fixed text (templated), such as facts about the user, a persona, or a style guide. |
 | **Recent messages** | The last *n* messages of the conversation. Useful for isolated segments, such as a summariser. |
-| **Store** | Entries that segments write during runs. Injects the most recent entries or the most relevant ones (BM25 against a query, or the segment's question when the query comes out empty). With *Keep entries between runs* on, entries are saved in the workspace file, so they're encrypted with it, and they're there next time: long-term memory. |
+| **Store** | Entries written during runs. Injects the most recent entries or the most relevant ones (BM25 against a query, or the segment's question when the query comes out empty). With *Keep entries between runs* on, entries are saved in the workspace file, so they're encrypted with it, and they're there next time: long-term memory. |
+
+A store is read and written in three ways:
+
+- **In a segment's editor**, each store has *Reads* and *Writes* switches side by side. Reads puts its entries into the segment's prompt (it draws the connection on the canvas); Writes adds the segment's output as an entry.
+- **Recall** steps read it on their own: the latest entries, or the most relevant to a query by keyword (BM25) or by meaning (an embedding model). The entries found are the step's output (a list) and can be saved as a variable, for conditions, placeholders or later segments.
+- **Remember** steps write to it: add an entry (a placeholder such as `{{last}}` or `{{nodes.extract.output.fact}}`), replace every entry with one, or forget entries that mention something.
+
+Undo and redo never change what runs wrote to a store.
 
 Memory goes into the system prompt under a `## <title>` heading, or as a message just before the segment's own.
 

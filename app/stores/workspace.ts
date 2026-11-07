@@ -128,7 +128,13 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     if (!session || !history || snapshot === undefined) return false
     history[from === 'past' ? 'future' : 'past'].push(JSON.stringify(session.flow))
     history.lastKey = undefined
-    session.flow = JSON.parse(snapshot)
+    // What runs wrote to store memories isn't an edit, so undo keeps it.
+    const written = new Map(session.flow.nodes.flatMap(node => node.kind === 'memory' && node.memory === 'store' ? [[node.id, node.entries] as const] : []))
+    const restored: Flow = JSON.parse(snapshot)
+    for (const node of restored.nodes) {
+      if (node.kind === 'memory' && written.has(node.id)) node.entries = written.get(node.id)!
+    }
+    session.flow = restored
     historyVersion.value++
     return true
   }

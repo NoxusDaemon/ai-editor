@@ -284,6 +284,47 @@ describe('runFlow', () => {
     ])
   })
 
+  it('reads a store memory as a step: the latest entries, or the most relevant', async () => {
+    const s = start()
+    const facts = createNode('memory', { key: 'facts', memory: 'store', entries: ['Ada likes tea', 'Ada lives in Leeds', 'Bob likes coffee', 'It rained'] })
+    const latest = createNode('recall', { key: 'latest', memoryId: facts.id, mode: 'recent', limit: 2 })
+    const relevant = createNode('recall', { key: 'relevant', memoryId: facts.id, mode: 'keyword', query: 'What does {{input}} like?', limit: 2, saveAs: 'found' })
+    const e = end('{{join(vars.found, "; ")}}')
+    const flow = flowOf([s, facts, latest, relevant, e], [[s, 'out', latest], [latest, 'out', relevant], [relevant, 'out', e]])
+
+    const result = await run(flow, scriptedModel(), 'Ada')
+
+    expect(result.nodes.latest!.output).toEqual(['Bob likes coffee', 'It rained'])
+    expect(result.output).toBe('Ada likes tea; Bob likes coffee')
+  })
+
+  it('recalls by meaning with an embedding model', async () => {
+    const s = start()
+    const facts = createNode('memory', { key: 'facts', memory: 'store', entries: ['cats', 'dogs'] })
+    const recall = createNode('recall', { key: 'recall', memoryId: facts.id, mode: 'semantic', query: 'kitten', limit: 1, embeddingModel: 'embed' })
+    const embed = vi.fn(async (_model: string, texts: string[]) => texts.map(text => text === 'dogs' ? [0, 1] : [1, 0]))
+
+    const result = await run(flowOf([s, facts, recall], [[s, 'out', recall]]), { ...scriptedModel(), embed })
+
+    expect(result.nodes.recall!.output).toEqual(['cats'])
+  })
+
+  it('adds, replaces and forgets store entries as steps, and keeps them', async () => {
+    const s = start()
+    const facts = createNode('memory', { key: 'facts', memory: 'store', entries: ['old fact', 'Ada likes tea'], persist: true })
+    const add = createNode('remember', { key: 'add', memoryId: facts.id, text: '{{input}} is here' })
+    const forget = createNode('remember', { key: 'forget', memoryId: facts.id, mode: 'forget', text: 'OLD' })
+    const flow = flowOf([s, facts, add, forget], [[s, 'out', add], [add, 'out', forget]])
+
+    const result = await run(flow, scriptedModel(), 'Ada')
+    expect(result.memory[facts.id]).toEqual(['Ada likes tea', 'Ada is here'])
+    expect(result.nodes.forget!.output).toBe(1)
+
+    const replace = createNode('remember', { key: 'replace', memoryId: facts.id, mode: 'replace', text: 'only this' })
+    const again = await run(flowOf([s, facts, replace], [[s, 'out', replace]]), scriptedModel())
+    expect(again.memory[facts.id]).toEqual(['only this'])
+  })
+
   it('asks the user, and stops when they decline', async () => {
     const s = start()
     const question = createNode('ask', { key: 'q', prompt: 'Your name? (input was {{input}})', saveAs: 'name' })
