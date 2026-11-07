@@ -23,10 +23,6 @@
             class="w-full"
           />
         </UFormField>
-        <USwitch
-          v-model="settings.reopenLastFile"
-          label="Reopen the last file on startup"
-        />
       </div>
     </template>
   </UPopover>

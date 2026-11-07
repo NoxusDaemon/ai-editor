@@ -2,9 +2,23 @@ import { useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import type { SidebarSide } from '~/lib/workspace'
 
-/** Per-device preferences, persisted in localStorage. */
+/** What earlier versions kept in the webview: recent file paths, and a copy of unsaved work. */
+const FORGOTTEN_KEYS = ['ai-editor:autosave', 'ai-editor:recent-files', 'ai-editor:reopen-last-file']
+const FORGOTTEN_DATABASE = 'ai-editor'
+
+/** Removes what earlier versions remembered about files. Nothing about them is kept now. */
+function forgetFileHistory() {
+  try {
+    for (const key of FORGOTTEN_KEYS) localStorage.removeItem(key)
+    globalThis.indexedDB?.deleteDatabase(FORGOTTEN_DATABASE)
+  } catch {
+    // Storage may be unavailable; there is then nothing to forget either.
+  }
+}
+
+/** Per-device preferences, persisted in localStorage. Nothing about files or their contents. */
 export const useSettingsStore = defineStore('settings', () => {
-  const autosave = useLocalStorage('ai-editor:autosave', false)
+  forgetFileHistory()
   /** LM Studio WebSocket URL; empty means the default local server. */
   const lmStudioUrl = useLocalStorage('ai-editor:lmstudio-url', '')
   /** Model used for new sessions. */
@@ -16,10 +30,5 @@ export const useSettingsStore = defineStore('settings', () => {
     { mergeDefaults: true }
   )
 
-  /** Paths of recently opened or saved files, newest first (desktop app only). */
-  const recentFiles = useLocalStorage<string[]>('ai-editor:recent-files', [])
-  /** Opens the most recent file when the app starts (desktop app only). */
-  const reopenLastFile = useLocalStorage('ai-editor:reopen-last-file', true)
-
-  return { autosave, lmStudioUrl, defaultModel, pinnedSidebars, recentFiles, reopenLastFile }
+  return { lmStudioUrl, defaultModel, pinnedSidebars }
 })

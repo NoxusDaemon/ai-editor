@@ -11,6 +11,7 @@ const tauri = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({ invoke: tauri.invoke }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: tauri.open, save: tauri.save }))
 vi.mock('@tauri-apps/plugin-fs', () => ({ readFile: tauri.readFile }))
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }))
 
 describe('file helpers', () => {
   it('extracts file names from Windows and POSIX paths', () => {
@@ -22,6 +23,7 @@ describe('file helpers', () => {
     expect(withExtension('notes.json', 'encrypted')).toBe('notes.aienc')
     expect(withExtension('notes.AIENC', 'json')).toBe('notes.json')
     expect(withExtension('draft', 'json')).toBe('draft.json')
+    expect(withExtension('work.aivault', 'encrypted')).toBe('work.aienc')
   })
 })
 
@@ -30,14 +32,14 @@ describe('file system', () => {
     vi.clearAllMocks()
   })
 
-  it('reads the file the user picks', async () => {
-    tauri.open.mockResolvedValue('C:\\data\\work.json')
+  it('returns the file the user picks, and reads it', async () => {
+    tauri.open.mockResolvedValue('C:\\data\\work.aivault')
     tauri.readFile.mockResolvedValue(new Uint8Array([1, 2]))
+    const files = createFileSystem()
 
-    const opened = await createFileSystem().pickAndRead()
-
-    expect(opened).toEqual({ ref: { name: 'work.json', path: 'C:\\data\\work.json' }, bytes: new Uint8Array([1, 2]) })
+    expect(await files.pickFile()).toEqual({ name: 'work.aivault', path: 'C:\\data\\work.aivault' })
     expect(tauri.open).toHaveBeenCalledWith(expect.objectContaining({ multiple: false, directory: false }))
+    expect(await files.read('C:\\data\\work.aivault')).toEqual(new Uint8Array([1, 2]))
   })
 
   it('returns null when a dialog is cancelled', async () => {
@@ -45,43 +47,34 @@ describe('file system', () => {
     tauri.save.mockResolvedValue(null)
     const files = createFileSystem()
 
-    expect(await files.pickAndRead()).toBeNull()
+    expect(await files.pickFile()).toBeNull()
     expect(await files.pickSaveTarget('json', 'x.json')).toBeNull()
     expect(tauri.readFile).not.toHaveBeenCalled()
   })
 
   it('offers the right file type when saving', async () => {
-    tauri.save.mockResolvedValue('/tmp/vault.aienc')
+    tauri.save.mockResolvedValue('/tmp/work.aivault')
 
-    const target = await createFileSystem().pickSaveTarget('encrypted', 'vault.aienc')
+    const target = await createFileSystem().pickSaveTarget('vault', 'work.aivault')
 
-    expect(target).toEqual({ name: 'vault.aienc', path: '/tmp/vault.aienc' })
+    expect(target).toEqual({ name: 'work.aivault', path: '/tmp/work.aivault' })
     expect(tauri.save).toHaveBeenCalledWith({
-      defaultPath: 'vault.aienc',
-      filters: [{ name: 'Encrypted AI Editor workspace', extensions: ['aienc'] }]
+      defaultPath: 'work.aivault',
+      filters: [{ name: 'AI Editor workspace', extensions: ['aivault'] }]
     })
   })
 
-  it('writes in place, atomically, only when the file has a path', async () => {
-    const files = createFileSystem()
+  it('writes exports atomically', async () => {
     const bytes = new Uint8Array([7])
 
-    await files.write({ name: 'a b.json', path: 'C:\\my files\\a b.json' }, bytes)
+    await createFileSystem().write({ name: 'a b.json', path: 'C:\\my files\\a b.json' }, bytes)
+
     expect(tauri.invoke).toHaveBeenCalledWith('write_file_atomic', bytes, {
       headers: { path: 'C%3A%5Cmy%20files%5Ca%20b.json' }
     })
-
-    await expect(files.write({ name: 'dropped.json' }, bytes)).rejects.toThrow('Save as')
   })
 
-  it('reopens remembered paths without a dialog', async () => {
-    tauri.readFile.mockResolvedValue(new Uint8Array([3]))
-    const files = createFileSystem()
-
-    expect(await files.reopen('/data/old.aienc')).toEqual({
-      ref: { name: 'old.aienc', path: '/data/old.aienc' },
-      bytes: new Uint8Array([3])
-    })
-    expect(tauri.open).not.toHaveBeenCalled()
+  it('can\'t tell where dropped files are outside WebView2', async () => {
+    expect(await createFileSystem().droppedPaths([new File(['x'], 'a.aivault')])).toBeNull()
   })
 })

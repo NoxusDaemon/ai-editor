@@ -144,9 +144,9 @@ function commitRename() {
 async function close(session: Session) {
   if (sessionHasContent(session)) {
     const confirmed = await useServices().dialogs.confirm({
-      title: `Close ${session.title}?`,
-      description: 'Its flow will be removed from the workspace.',
-      confirmLabel: 'Close session',
+      title: `Delete ${session.title}?`,
+      description: 'Its flow, saved runs and memory are deleted from the workspace. Export it first to keep a copy.',
+      confirmLabel: 'Delete session',
       danger: true
     })
     if (!confirmed) return

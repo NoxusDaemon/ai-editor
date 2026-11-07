@@ -1,11 +1,11 @@
 /**
- * Service registry. Stores reach side effects (files, crash recovery, LLM, dialogs, toasts, clipboard)
+ * Service registry. Stores reach side effects (the workspace database, files, LLM, dialogs, toasts, clipboard)
  * through these interfaces, so tests can swap in fakes with `provideServices`.
  */
 import type { Clipboard } from './clipboard'
 import type { FileSystem } from './files'
 import type { LlmProvider } from './llm'
-import type { RecoveryStore } from './recovery'
+import type { Vault } from './vault'
 
 export interface PasswordRequest {
   title: string
@@ -13,6 +13,8 @@ export interface PasswordRequest {
   submitLabel?: string
   /** Ask twice and require both entries to match (for setting a new password). */
   confirm?: boolean
+  /** Shortest password accepted (for setting a new password). */
+  minLength?: number
   /** Return `false` to show "incorrect password" and keep the dialog open. */
   verify?: (password: string) => Promise<boolean>
 }
@@ -49,8 +51,8 @@ export interface Dialogs {
 }
 
 export interface Services {
+  vault: Vault
   files: FileSystem
-  recovery: RecoveryStore
   llm: LlmProvider
   dialogs: Dialogs
   clipboard: Clipboard

@@ -5,7 +5,7 @@ description = "Desktop editor for composing and running LLM prompts"
 authors = ["Noxus Daemon"]
 license = "GPL-3.0-only"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 
 [lib]
 # The `_lib` suffix keeps the lib name distinct from the bin name,
@@ -16,12 +16,21 @@ name = "ai_editor_lib"
 tauri-build = { version = "2.7", features = [] }
 
 [dependencies]
+# SQLCipher, linked from `sqlcipher-tomcrypt` rather than built with OpenSSL.
+libsqlite3-sys = { version = "0.39", default-features = false, features = ["sqlcipher", "bundled_bindings"] }
 percent-encoding = "2"
+rusqlite = { version = "0.41", default-features = false, features = ["sqlcipher"] }
+serde = { version = "1", features = ["derive"] }
+sqlcipher-tomcrypt = { path = "sqlcipher" }
 tauri = { version = "2.12", features = [] }
 tauri-plugin-clipboard-manager = "2.5"
 tauri-plugin-dialog = "2.8"
 tauri-plugin-fs = "2.7"
-tauri-plugin-persisted-scope = "2"
+
+# The same versions Tauri's WebView2 backend uses, to read dropped files' paths.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = "0.62"
 
 [profile.release]
 codegen-units = 1

@@ -1,5 +1,6 @@
 /**
- * Validation, migration and serialisation of workspace files.
+ * Validation, migration and serialisation of workspaces: the sessions stored
+ * in a workspace database, and exported files.
  *
  * Current format (v4):  { "format": "ai-editor", "version": 4, "sessions": Session[], "sidebars": Sidebars }, each session holding a flow
  * v3:                   sessions held a flat list of blocks instead of a flow
@@ -32,6 +33,7 @@ import {
   type Block,
   type MessageRole,
   type Session,
+  type Sidebars,
   type Workspace
 } from './workspace'
 
@@ -179,10 +181,12 @@ const flowSchema = z.object({
 
 const sidebarsSchema = z.object({ left: snippetItemsSchema, right: snippetItemsSchema })
 
+const sessionSchema = z.object({ id: idSchema, title: z.string(), model: z.string(), flow: flowSchema })
+
 const workspaceFileSchema = z.object({
   format: z.literal(FILE_FORMAT),
   version: z.literal(FILE_VERSION),
-  sessions: z.array(z.object({ id: idSchema, title: z.string(), model: z.string(), flow: flowSchema })),
+  sessions: z.array(sessionSchema),
   sidebars: sidebarsSchema
 })
 
@@ -322,6 +326,19 @@ export function parseWorkspace(input: unknown): Workspace {
     throw new InvalidDocumentError(`This AI Editor file is damaged: ${z.prettifyError(error!)}`)
   }
   throw new InvalidDocumentError('This file is not an AI Editor workspace.')
+}
+
+/** A session as a workspace database stores it (JSON of `Session`, format `FILE_VERSION`). Throws `InvalidDocumentError`. */
+export function parseSession(input: unknown): Session {
+  const parsed = sessionSchema.safeParse(input)
+  if (!parsed.success) throw new InvalidDocumentError(`A session is damaged: ${z.prettifyError(parsed.error)}`)
+  return { ...parsed.data, flow: sanitizeFlow(parsed.data.flow as Flow) }
+}
+
+/** The snippet sidebars as a workspace database stores them; empty ones if damaged. */
+export function parseSidebars(input: unknown): Sidebars {
+  const parsed = sidebarsSchema.safeParse(input)
+  return parsed.success ? parsed.data : createSidebars()
 }
 
 export function serializeWorkspace({ sessions, sidebars }: Workspace, space?: number): string {

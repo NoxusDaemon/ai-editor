@@ -1,18 +1,32 @@
-// File access goes through the official fs plugin. The dialog plugin adds every
-// path the user picks to the fs scope, so the webview can only touch files the
-// user explicitly chose; the persisted-scope plugin remembers those choices so
-// recent files can be reopened after a restart. The clipboard plugin keeps text
-// copied from encrypted workspaces out of clipboard history and clears copied
-// text on quit.
+// Workspaces live in SQLCipher databases (`vault.rs`) that the user picks in a
+// dialog or drops on the window every time: nothing remembers where they are.
+// The app reaches them through a handful of typed commands, never raw SQL, and
+// only at paths in the fs plugin's scope, which holds just the files picked in
+// a dialog or dropped on the window during this launch.
+//
+// Exports and imports of JSON and `.aienc` files go through the fs plugin and
+// `write_file_atomic`. The clipboard plugin keeps text copied from the app out
+// of clipboard history and clears it on quit.
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use percent_encoding::percent_decode_str;
+use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request};
-use tauri::{Runtime, Webview};
+use tauri::{Runtime, State, Webview};
 use tauri_plugin_fs::FsExt;
+
+#[cfg(windows)]
+mod dropped;
+mod vault;
+
+use vault::{Contents, Op, Probe, RunSummary, Vault, VaultError};
+
+// The SQLCipher library libsqlite3-sys links against is built by this crate.
+use sqlcipher_tomcrypt as _;
 
 /// Replaces `path` without ever leaving it half-written: the bytes go to a
 /// temporary file next to it, which is flushed to disk and then renamed over
@@ -53,19 +67,253 @@ fn write_file_atomic<R: Runtime>(webview: Webview<R>, request: Request<'_>) -> R
         return Err("expected the file contents as raw bytes".into());
     };
     if !webview.fs_scope().is_allowed(&path) {
-        return Err(format!("{} has not been chosen in a file dialog", path.display()));
+        return Err(format!(
+            "{} has not been chosen in a file dialog",
+            path.display()
+        ));
     }
-    replace_file(&path, bytes).map_err(|error| format!("Could not write {}: {error}", path.display()))
+    replace_file(&path, bytes)
+        .map_err(|error| format!("Could not write {}: {error}", path.display()))
+}
+
+/// The open workspace, if any.
+#[derive(Default)]
+struct VaultState(Arc<Mutex<Option<Vault>>>);
+
+fn lock(slot: &Mutex<Option<Vault>>) -> MutexGuard<'_, Option<Vault>> {
+    slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// An error the frontend can tell apart by `kind`, e.g. to say "Incorrect password".
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandError {
+    kind: &'static str,
+    message: String,
+}
+
+impl CommandError {
+    fn other(message: impl Into<String>) -> Self {
+        Self {
+            kind: "other",
+            message: message.into(),
+        }
+    }
+}
+
+impl From<VaultError> for CommandError {
+    fn from(error: VaultError) -> Self {
+        let kind = match error {
+            VaultError::WrongPassword => "wrongPassword",
+            VaultError::Locked => "locked",
+            VaultError::NotAWorkspace => "notAWorkspace",
+            VaultError::NewerVersion(_) => "newerVersion",
+            VaultError::Sqlite(_) | VaultError::Io(_) => "other",
+        };
+        Self {
+            kind,
+            message: error.to_string(),
+        }
+    }
+}
+
+type CommandResult<T> = Result<T, CommandError>;
+
+/// Paths the user chose in a dialog or dropped on the window during this launch.
+fn chosen<R: Runtime>(webview: &Webview<R>, path: &str) -> CommandResult<PathBuf> {
+    let path = PathBuf::from(path);
+    if webview.fs_scope().is_allowed(&path) {
+        Ok(path)
+    } else {
+        Err(CommandError::other(format!(
+            "{} has not been chosen in a file dialog or dropped on the window.",
+            path.display()
+        )))
+    }
+}
+
+/// Runs database work off the main thread: opening derives the key, which takes a moment.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> CommandResult<T> + Send + 'static,
+) -> CommandResult<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| CommandError::other(error.to_string()))?
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+fn open_vault() -> CommandError {
+    CommandError::other("No workspace is open.")
+}
+
+/// Swaps in a newly opened vault, closing the previous one.
+fn adopt(slot: &mut Option<Vault>, next: Vault) {
+    if let Some(previous) = slot.replace(next)
+        && let Err(error) = previous.close()
+    {
+        eprintln!("Closing the previous workspace: {error}");
+    }
+}
+
+#[tauri::command]
+async fn vault_probe<R: Runtime>(webview: Webview<R>, path: String) -> CommandResult<Probe> {
+    let path = chosen(&webview, &path)?;
+    blocking(move || Ok(vault::probe(&path)?)).await
+}
+
+#[tauri::command]
+async fn vault_create<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, VaultState>,
+    path: String,
+    password: String,
+) -> CommandResult<()> {
+    let path = chosen(&webview, &path)?;
+    let slot = state.0.clone();
+    blocking(move || {
+        let mut slot = lock(&slot);
+        if slot
+            .as_ref()
+            .is_some_and(|open| same_file(open.path(), &path))
+        {
+            return Err(CommandError::other(
+                "That workspace is open. Choose another file.",
+            ));
+        }
+        let created = Vault::create(&path, &password)?;
+        adopt(&mut slot, created);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_open<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, VaultState>,
+    path: String,
+    password: String,
+) -> CommandResult<Contents> {
+    let path = chosen(&webview, &path)?;
+    let slot = state.0.clone();
+    blocking(move || {
+        let mut slot = lock(&slot);
+        if slot
+            .as_ref()
+            .is_some_and(|open| same_file(open.path(), &path))
+        {
+            return Err(CommandError::other("That workspace is already open."));
+        }
+        let (opened, contents) = Vault::open(&path, &password)?;
+        adopt(&mut slot, opened);
+        Ok(contents)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_close(state: State<'_, VaultState>) -> CommandResult<()> {
+    let slot = state.0.clone();
+    blocking(move || {
+        if let Some(vault) = lock(&slot).take() {
+            vault.close()?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_write(state: State<'_, VaultState>, ops: Vec<Op>) -> CommandResult<()> {
+    let slot = state.0.clone();
+    blocking(move || Ok(lock(&slot).as_mut().ok_or_else(open_vault)?.write(ops)?)).await
+}
+
+#[tauri::command]
+async fn vault_runs(
+    state: State<'_, VaultState>,
+    session_id: String,
+) -> CommandResult<Vec<RunSummary>> {
+    let slot = state.0.clone();
+    blocking(move || {
+        Ok(lock(&slot)
+            .as_ref()
+            .ok_or_else(open_vault)?
+            .runs(&session_id)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_run(state: State<'_, VaultState>, id: String) -> CommandResult<Option<String>> {
+    let slot = state.0.clone();
+    blocking(move || Ok(lock(&slot).as_ref().ok_or_else(open_vault)?.run(&id)?)).await
+}
+
+#[tauri::command]
+async fn vault_change_password(
+    state: State<'_, VaultState>,
+    password: String,
+) -> CommandResult<()> {
+    let slot = state.0.clone();
+    blocking(move || {
+        Ok(lock(&slot)
+            .as_mut()
+            .ok_or_else(open_vault)?
+            .change_password(&password)?)
+    })
+    .await
+}
+
+/// Earlier versions remembered every file ever opened, through the
+/// persisted-scope plugin. Nothing is remembered now, so drop that list.
+fn forget_remembered_files(app: &tauri::App) {
+    use tauri::Manager;
+    if let Ok(dir) = app.path().app_data_dir() {
+        for name in [".persisted-scope", ".persisted-scope-asset"] {
+            let _ = fs::remove_file(dir.join(name));
+        }
+    }
+}
+
+#[cfg(windows)]
+fn listen_for_drops(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::Manager;
+    match app.get_webview_window("main") {
+        Some(window) => dropped::listen(&window),
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(windows))]
+fn listen_for_drops(_app: &tauri::App) -> tauri::Result<()> {
+    Ok(())
 }
 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        // Must come after the fs plugin, whose scope it saves and restores.
-        .plugin(tauri_plugin_persisted_scope::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![write_file_atomic])
+        .manage(VaultState::default())
+        .setup(|app| {
+            forget_remembered_files(app);
+            Ok(listen_for_drops(app)?)
+        })
+        .invoke_handler(tauri::generate_handler![
+            write_file_atomic,
+            vault_probe,
+            vault_create,
+            vault_open,
+            vault_close,
+            vault_write,
+            vault_runs,
+            vault_run,
+            vault_change_password
+        ])
         .run(tauri::generate_context!())
         .expect("error while running AI Editor");
 }

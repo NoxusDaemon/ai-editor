@@ -32,9 +32,9 @@ export async function clearCopiedText(clipboard: Clipboard): Promise<boolean> {
   }
 }
 
-/** Text from an encrypted workspace is copied as a secret. */
+/** Workspaces are always encrypted, so text from an open one is copied as a secret. */
 function secretWriter() {
-  return useDocumentStore().encrypted ? useServices().clipboard.writeSecret : null
+  return useVaultStore().isOpen ? useServices().clipboard.writeSecret : null
 }
 
 async function copySecret(write: (text: string) => Promise<void>, text: string): Promise<boolean> {

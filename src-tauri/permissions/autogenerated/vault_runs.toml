@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vault-runs"
+description = "Enables the vault_runs command without any pre-configured scope."
+commands.allow = ["vault_runs"]
+
+[[permission]]
+identifier = "deny-vault-runs"
+description = "Denies the vault_runs command without any pre-configured scope."
+commands.deny = ["vault_runs"]

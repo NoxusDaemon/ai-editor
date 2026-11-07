@@ -1,6 +1,6 @@
 /** Global keyboard shortcuts. `meta` is Ctrl on Windows/Linux and ⌘ on macOS. */
 export function useAppShortcuts() {
-  const doc = useDocumentStore()
+  const vault = useVaultStore()
   const workspace = useWorkspaceStore()
   const generation = useGenerationStore()
   const flowRun = useFlowRunStore()
@@ -18,15 +18,20 @@ export function useAppShortcuts() {
     }
   }
 
+  /** Editing shortcuts do nothing on the start screen. */
+  const whenOpen = (handler: () => void) => () => {
+    if (vault.isOpen) handler()
+  }
+
   defineShortcuts({
-    meta_s: { usingInput: true, handler: () => void doc.save() },
-    meta_shift_s: { usingInput: true, handler: () => void doc.saveAs('json') },
-    meta_o: { usingInput: true, handler: () => void doc.open() },
-    meta_t: { usingInput: true, handler: () => workspace.addSession() },
-    meta_enter: { usingInput: true, handler: sendOrRun },
+    // Changes are written as they happen; this just doesn't wait for the next write.
+    meta_s: { usingInput: true, handler: whenOpen(() => void vault.flush()) },
+    meta_o: { usingInput: true, handler: () => void vault.open() },
+    meta_t: { usingInput: true, handler: whenOpen(() => workspace.addSession()) },
+    meta_enter: { usingInput: true, handler: whenOpen(sendOrRun) },
     // Text fields keep their own undo.
-    meta_z: () => workspace.undo(workspace.activeId),
-    meta_shift_z: () => workspace.redo(workspace.activeId),
-    meta_y: () => workspace.redo(workspace.activeId)
+    meta_z: whenOpen(() => workspace.undo(workspace.activeId)),
+    meta_shift_z: whenOpen(() => workspace.redo(workspace.activeId)),
+    meta_y: whenOpen(() => workspace.redo(workspace.activeId))
   })
 }

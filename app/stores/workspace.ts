@@ -163,6 +163,13 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     return session
   }
 
+  /** Adds sessions (e.g. imported ones) after the others and shows the first. */
+  function addSessions(added: Session[]) {
+    if (!added.length) return
+    sessions.value.push(...added)
+    activeId.value = added[0]!.id
+  }
+
   function duplicate(id: string): Session | undefined {
     const index = sessions.value.findIndex(s => s.id === id)
     if (index === -1) return
@@ -529,6 +536,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     canRedo,
     select,
     addSession,
+    addSessions,
     duplicate,
     closeSession,
     renameSession,
