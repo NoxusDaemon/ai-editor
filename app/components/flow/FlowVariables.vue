@@ -67,17 +67,20 @@ const sections = computed(() => {
     if ((node.kind === 'segment' || node.kind === 'ask') && node.saveAs.trim()) vars.add(node.saveAs.trim())
     if (node.kind === 'set') node.assignments.forEach(a => a.name.trim() && vars.add(a.name.trim()))
   }
-  const steps = props.flow.nodes.filter(node => ['segment', 'condition', 'loop', 'set', 'ask', 'parallel', 'join', 'start'].includes(node.kind))
+  const steps = props.flow.nodes.filter(node => ['segment', 'condition', 'loop', 'set', 'ask', 'start'].includes(node.kind))
   const memories = props.flow.nodes.filter(node => node.kind === 'memory')
   const hasLoop = props.flow.nodes.some(node => node.kind === 'loop')
-  const hasParallel = props.flow.nodes.some(node => node.kind === 'parallel')
+  // Paths run at the same time where an output has several connections.
+  const outputs = props.flow.edges.filter(edge => edge.sourceHandle !== 'ctx').map(edge => `${edge.source}\u0000${edge.sourceHandle}`)
+  const hasParallel = new Set(outputs).size < outputs.length
   return [
     {
       title: 'Run',
       items: [
         { ref: 'input', description: 'The run’s input (Start node)' },
-        { ref: 'last', description: 'Output of the previous step' },
-        { ref: 'error', description: 'The latest error, on an “On error” or “If a branch fails” path' }
+        { ref: 'last', description: 'Output of the previous step (a list where paths met)' },
+        { ref: 'inputs', description: 'What arrived here: one output, or one per path where paths met' },
+        { ref: 'error', description: 'The latest error, on an “On error” path' }
       ]
     },
     { title: 'Variables', items: [...vars].map(name => ({ ref: `vars.${name}`, description: 'Set by a step' })) },
@@ -102,12 +105,11 @@ const sections = computed(() => {
       : []),
     ...(hasParallel
       ? [{
-          title: 'Parallel branch',
+          title: 'Path running at the same time',
           items: [
-            { ref: 'branch.name', description: 'The branch’s name' },
-            { ref: 'branch.item', description: 'Its item (for each item)' },
+            { ref: 'branch.name', description: 'The key of the path’s first step' },
             { ref: 'branch.index', description: 'Its position, from 0' },
-            { ref: 'branch.total', description: 'Number of branches' }
+            { ref: 'branch.total', description: 'Number of paths' }
           ]
         }]
       : []),

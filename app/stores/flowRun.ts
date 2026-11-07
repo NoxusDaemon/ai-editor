@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { createBatcher, STREAM_FLUSH_MS } from '~/lib/batch'
-import { runFlow, type RunDeps, type RunEvent, type RunSnapshot, type RunStep } from '~/lib/flow/engine'
+import { runFlow, type CachedReply, type RunDeps, type RunEvent, type RunResult, type RunSnapshot, type RunStep } from '~/lib/flow/engine'
 import type { Flow, StartNode } from '~/lib/flow/types'
 import { hasErrors, validateFlow } from '~/lib/flow/validate'
 import { errorMessage, useServices } from '~/services/container'
@@ -10,6 +10,8 @@ import { useWorkspaceStore } from './workspace'
 
 export interface FlowRun {
   sessionId: string
+  /** Set for a run up to a segment (its Send): the segment's id. */
+  until?: string
   status: 'running' | 'done' | 'stopped' | 'error'
   input: string
   startedAt: number
@@ -30,6 +32,16 @@ export interface NodeRunState {
 
 /** Embedding vectors kept between runs, so unchanged documents aren't embedded again. */
 export const EMBEDDING_CACHE_LIMIT = 20_000
+/** Replies kept per session, to reuse when a segment's Send runs the steps before it again. */
+export const REPLY_CACHE_LIMIT = 200
+
+export interface RunOptions {
+  /** Run only as far as this segment, then hand it to `finish` (a segment's Send). */
+  until?: string
+  finish?: RunDeps['finish']
+  /** Also stops the run. */
+  signal?: AbortSignal
+}
 
 /** Running whole flows: the engine wired to LM Studio, the Ask dialog, and the run panel's state. */
 export const useFlowRunStore = defineStore('flowRun', () => {
@@ -40,6 +52,24 @@ export const useFlowRunStore = defineStore('flowRun', () => {
   const runs = ref<Record<string, FlowRun>>({})
   const controllers = new Map<string, AbortController>()
   const embeddings = new Map<string, number[]>()
+  /** Replies by everything that was sent, per session. Runtime only. */
+  const replies = new Map<string, Map<string, CachedReply>>()
+
+  function replyCache(sessionId: string, reuse: boolean): NonNullable<RunDeps['cache']> {
+    let cache = replies.get(sessionId)
+    if (!cache) replies.set(sessionId, cache = new Map())
+    return {
+      ...(reuse && { get: (key: string) => cache.get(key) }),
+      set: (key, reply) => {
+        cache.delete(key)
+        cache.set(key, reply)
+        for (const oldest of cache.keys()) {
+          if (cache.size <= REPLY_CACHE_LIMIT) break
+          cache.delete(oldest)
+        }
+      }
+    }
+  }
 
   const isRunning = (sessionId: string) => runs.value[sessionId]?.status === 'running'
 
@@ -72,10 +102,14 @@ export const useFlowRunStore = defineStore('flowRun', () => {
     return texts.map(text => embeddings.get(key(text))!)
   }
 
-  /** Runs the session's flow from its Start node. Returns `false` if it couldn't start. */
-  async function run(sessionId: string): Promise<boolean> {
+  /**
+   * Runs the session's flow from its Start node, or only up to a segment. A
+   * run up to a segment reuses replies from earlier runs for steps sent exactly
+   * the same thing. Returns `null` if it couldn't start.
+   */
+  async function run(sessionId: string, options: RunOptions = {}): Promise<RunResult | null> {
     const session = workspace.findSession(sessionId)
-    if (!session || isRunning(sessionId)) return false
+    if (!session || isRunning(sessionId)) return null
     const { llm, dialogs } = useServices()
 
     const issues = validateFlow(session.flow)
@@ -86,16 +120,20 @@ export const useFlowRunStore = defineStore('flowRun', () => {
         description: errors[0]!.message,
         color: 'error'
       })
-      return false
+      return null
     }
 
     // The run works on a copy, so editing the flow meanwhile doesn't change it halfway.
     const flow: Flow = JSON.parse(JSON.stringify(session.flow))
     const input = flow.nodes.find((node): node is StartNode => node.kind === 'start')?.input ?? ''
     const controller = new AbortController()
+    const stopRun = () => controller.abort()
+    options.signal?.addEventListener('abort', stopRun)
+    if (options.signal?.aborted) controller.abort()
     controllers.set(sessionId, controller)
     runs.value[sessionId] = {
       sessionId,
+      ...(options.until && { until: options.until }),
       status: 'running',
       input,
       startedAt: Date.now(),
@@ -160,11 +198,14 @@ export const useFlowRunStore = defineStore('flowRun', () => {
           current.waitingNodeId = null
         }
       },
-      onEvent
+      onEvent,
+      cache: replyCache(sessionId, !!options.until),
+      ...(options.finish && { finish: options.finish })
     }
 
+    let result: RunResult | null = null
     try {
-      const result = await runFlow({ flow, model: session.model, input, signal: controller.signal }, deps)
+      result = await runFlow({ flow, model: session.model, input, signal: controller.signal, ...(options.until && { until: options.until }) }, deps)
       batcher.flush()
       Object.assign(current, {
         status: result.status,
@@ -183,8 +224,9 @@ export const useFlowRunStore = defineStore('flowRun', () => {
     } finally {
       current.finishedAt = Date.now()
       controllers.delete(sessionId)
+      options.signal?.removeEventListener('abort', stopRun)
     }
-    return true
+    return result
   }
 
   function stop(sessionId: string) {
@@ -210,6 +252,7 @@ export const useFlowRunStore = defineStore('flowRun', () => {
       if (!alive.has(id)) controller.abort()
     }
     runs.value = Object.fromEntries(Object.entries(runs.value).filter(([id]) => alive.has(id)))
+    for (const id of replies.keys()) if (!alive.has(id)) replies.delete(id)
   })
 
   return { runs, isRunning, nodeStates, embed, run, stop, toggle, clear }

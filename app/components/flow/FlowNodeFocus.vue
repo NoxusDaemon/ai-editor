@@ -137,16 +137,6 @@
         :session-id="sessionId"
         :node="node"
       />
-      <FlowParallelEditor
-        v-else-if="node.kind === 'parallel'"
-        :session-id="sessionId"
-        :node="node"
-      />
-      <FlowJoinEditor
-        v-else-if="node.kind === 'join'"
-        :session-id="sessionId"
-        :node="node"
-      />
       <FlowStartEditor
         v-else-if="node.kind === 'start'"
         :session-id="sessionId"
@@ -174,6 +164,13 @@
         :node="node"
       />
 
+      <FlowMergeEditor
+        v-if="hasFlowInput(node) && incoming > 1"
+        :session-id="sessionId"
+        :node="node"
+        :incoming="incoming"
+      />
+
       <div
         v-if="lastStep && node.kind !== 'segment' && node.kind !== 'note'"
         class="mx-auto max-w-3xl px-6 pb-8"
@@ -191,7 +188,7 @@
 
 <script setup lang="ts">
 import type { DropdownMenuItem } from '@nuxt/ui'
-import { ancestors } from '~/lib/flow/graph'
+import { ancestors, hasFlowInput, incomingEdges } from '~/lib/flow/graph'
 import type { FlowNode } from '~/lib/flow/types'
 import { validateFlow } from '~/lib/flow/validate'
 import { NODE_META } from '~/utils/nodes'
@@ -213,6 +210,7 @@ const meta = computed(() => NODE_META[props.node.kind])
 const trail = computed(() => ancestors(flow.value, props.node).toReversed())
 const problems = computed(() => validateFlow(flow.value).filter(issue => issue.nodeId === props.node.id))
 const lastStep = computed(() => flowRun.nodeStates(props.sessionId).get(props.node.id)?.step)
+const incoming = computed(() => incomingEdges(flow.value, props.node.id).length)
 
 const keyDraft = ref(props.node.key)
 const keyError = ref(false)

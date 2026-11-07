@@ -1,12 +1,10 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { createBatcher, STREAM_FLUSH_MS } from '~/lib/batch'
-import { gatherContext, memoryText, type RecalledContext } from '~/lib/flow/context'
-import { normalizeMessages } from '~/lib/flow/engine'
-import { resolveSettings } from '~/lib/flow/graph'
+import type { RecalledContext } from '~/lib/flow/context'
+import { assembleMessages, type PreparedSegment } from '~/lib/flow/engine'
 import { renderTemplate } from '~/lib/flow/template'
-import type { StartNode } from '~/lib/flow/types'
-import { hasPrompt, planGeneration, type ChatMessage, type ContinueFrom } from '~/lib/workspace'
+import { hasPrompt, planGeneration, type ContinueFrom } from '~/lib/workspace'
 import { errorMessage, useServices } from '~/services/container'
 import type { GenerateStats, ModelOption } from '~/services/llm'
 import { useFlowRunStore } from './flowRun'
@@ -29,11 +27,13 @@ export interface GenerationRun {
 }
 
 /**
- * The segment playground: streams a reply into a segment's blocks, as the
- * classic editor did, with what a run would give it: the model, sampling
- * settings and system prompts it inherits, and its memory and knowledge.
- * Placeholders are filled in from the Start node's input and the flow's last
- * run. Also owns the model lists. Running whole flows is `flowRun`.
+ * A segment's Send: runs the flow up to the segment, so it gets exactly what a
+ * run gives it (the conversation so far as its "Sees" setting allows, what the
+ * paths that meet there produced, variables, memory and knowledge, inherited
+ * settings), then streams its reply into its blocks as the classic editor did.
+ * Steps before it reuse their replies from earlier runs when they are sent
+ * exactly the same thing, so only what changed is generated again.
+ * Also owns the model lists. Running whole flows is `flowRun`.
  */
 export const useGenerationStore = defineStore('generation', () => {
   const workspace = useWorkspaceStore()
@@ -79,36 +79,14 @@ export const useGenerationStore = defineStore('generation', () => {
     const segment = workspace.findSegment(sessionId, segmentId)
     if (!session || !segment || isRunning(segmentId)) return
     const { llm, dialogs } = useServices()
+    if (flowRun.isRunning(sessionId)) {
+      dialogs.notify({ title: 'The flow is running', description: 'Stop it, or wait for it to finish, before sending a segment.', color: 'warning' })
+      return
+    }
 
     const plan = planGeneration(segment.blocks, from)
     if (!hasPrompt(plan)) {
       dialogs.notify({ title: 'Nothing to send', description: 'Write a system or user message first.', color: 'warning' })
-      return
-    }
-
-    const flow = session.flow
-    const { model, temperature, maxTokens, system } = resolveSettings(flow, session.model, segment)
-    // What a run would have at this point: the input, and the variables, outputs and conversation of the last run.
-    const last = flowRun.runs[sessionId]?.state
-    const transcript = last?.transcript ?? []
-    const entries = new Map(flow.nodes.flatMap(node => node.kind === 'memory' && node.memory === 'store' ? [[node.id, node.entries] as const] : []))
-    const scope = {
-      input: flow.nodes.find((node): node is StartNode => node.kind === 'start')?.input ?? '',
-      vars: last?.vars ?? {},
-      nodes: last?.nodes ?? {},
-      last: null,
-      error: null,
-      memory: Object.fromEntries(flow.nodes.flatMap(node => node.kind === 'memory' ? [[node.key, memoryText(node, entries.get(node.id) ?? [], transcript)]] : [])),
-      loop: null,
-      branch: null
-    }
-    let inherited: string[]
-    let own: ChatMessage[]
-    try {
-      inherited = system.map(content => renderTemplate(content, scope))
-      own = plan.messages.map(message => ({ ...message, content: renderTemplate(message.content, scope) }))
-    } catch (error) {
-      dialogs.notify({ title: 'Could not fill in the placeholders', description: errorMessage(error), color: 'error' })
       return
     }
 
@@ -127,6 +105,7 @@ export const useGenerationStore = defineStore('generation', () => {
 
     let text = ''
     let reasoning = ''
+    let model = ''
     const batcher = createBatcher(() => {
       // Deleting the block mid-stream cancels the run.
       if (!workspace.findBlock(sessionId, segmentId, target.id, 'message')) return controller.abort()
@@ -134,32 +113,19 @@ export const useGenerationStore = defineStore('generation', () => {
       run.reasoning = reasoning
     }, STREAM_FLUSH_MS)
 
-    try {
-      // Memory and knowledge go in where a run would put them.
-      const context = await gatherContext({
-        flow,
-        segment,
-        scope,
-        entries,
-        transcript,
-        question: own.findLast(message => message.role === 'user')?.content ?? '',
-        embed: (embeddingModel, texts) => flowRun.embed(embeddingModel, texts, controller.signal)
-      })
-      controller.signal.throwIfAborted()
-      run.recalled = context.recalled
-      const systemPrompt = [...inherited, ...context.system, ...own.filter(message => message.role === 'system').map(message => message.content)]
-      const messages = normalizeMessages([
-        ...systemPrompt.map(content => ({ role: 'system' as const, content })),
-        ...context.messages,
-        ...own.filter(message => message.role !== 'system')
-      ])
+    /** The segment's turn in the run: its own messages up to the reply, after what the run gives it. */
+    const finish = async (prepared: PreparedSegment, signal: AbortSignal) => {
+      run.recalled = prepared.recalled
+      const own = plan.messages.map(message => ({ ...message, content: renderTemplate(message.content, prepared.scope) }))
+      const { temperature, maxTokens } = prepared.settings
+      model = prepared.settings.model
       run.stats = await llm.generate({
         model,
-        messages,
+        messages: assembleMessages(prepared, own),
         ...(temperature !== null && { temperature }),
         ...(maxTokens !== null && { maxTokens }),
         ...(plan.prefill && { prefill: plan.prefill }),
-        signal: controller.signal,
+        signal,
         onText: (delta) => {
           text += delta
           batcher.schedule()
@@ -170,21 +136,37 @@ export const useGenerationStore = defineStore('generation', () => {
         }
       })
       batcher.flush()
-      run.status = controller.signal.aborted || run.stats.stopReason === 'userStopped' ? 'stopped' : 'done'
-      if (model) settings.defaultModel = model
+      return { text: plan.prefill + text, stats: run.stats }
+    }
+
+    try {
+      const result = await flowRun.run(sessionId, { until: segmentId, finish, signal: controller.signal })
+      batcher.flush()
+      if (!result) {
+        run.status = 'error'
+        run.error = 'The flow could not run.'
+      } else if (controller.signal.aborted || result.status === 'stopped' || run.stats?.stopReason === 'userStopped') {
+        run.status = 'stopped'
+      } else if (result.status === 'error') {
+        run.status = 'error'
+        run.error = result.error
+      } else if (!result.reached) {
+        run.status = 'error'
+        run.error = 'The run went another way before reaching this segment.'
+        dialogs.notify({ title: 'This segment wasn\'t reached', description: `${run.error} Check the conditions on the way here.`, color: 'warning' })
+      } else {
+        run.status = 'done'
+        if (model) settings.defaultModel = model
+      }
     } catch (error) {
       batcher.flush()
-      if (controller.signal.aborted) {
-        run.status = 'stopped'
-      } else {
-        run.status = 'error'
-        run.error = errorMessage(error)
-        dialogs.notify({ title: 'Generation failed', description: run.error, color: 'error' })
-      }
-      if (created && text === '') workspace.removeBlock(sessionId, segmentId, target.id)
+      run.status = 'error'
+      run.error = errorMessage(error)
+      dialogs.notify({ title: 'Generation failed', description: run.error, color: 'error' })
     } finally {
       run.finishedAt = Date.now()
       controllers.delete(segmentId)
+      if (created && text === '') workspace.removeBlock(sessionId, segmentId, target.id)
     }
   }
 

@@ -142,15 +142,13 @@ describe('workspace store', () => {
     expect(flow().edges.some(e => e.sourceHandle === branch.id)).toBe(false)
   })
 
-  it('drops branch edges when a Parallel node switches to one path per item', () => {
-    const { workspace, session, flow } = setup()
-    const fan = workspace.addNode(session.id, 'parallel', { x: 0, y: 0 })!
-    const end = flow().nodes.find(n => n.kind === 'end')!
-    workspace.connect(session.id, { source: fan.id, sourceHandle: fan.branches[0]!.id, target: end.id })
+  it('fans an output out to several steps', () => {
+    const { workspace, session, flow, segment } = setup()
+    const extra = workspace.addNode(session.id, 'segment', { x: 0, y: 300 })!
+    const start = flow().nodes.find(n => n.kind === 'start')!
 
-    workspace.updateNode(session.id, fan.id, { mode: 'map' })
-    expect(flow().edges.some(e => e.source === fan.id)).toBe(false)
-    expect(workspace.connect(session.id, { source: fan.id, sourceHandle: 'each', target: end.id })).toBe(true)
+    expect(workspace.connect(session.id, { source: start.id, sourceHandle: 'out', target: extra.id })).toBe(true)
+    expect(flow().edges.filter(e => e.source === start.id).map(e => e.target)).toEqual([segment.id, extra.id])
   })
 
   it('renames keys only to free, valid identifiers', () => {

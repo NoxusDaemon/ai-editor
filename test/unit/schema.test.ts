@@ -123,9 +123,71 @@ describe('workspace schema', () => {
     expect(parsed.sessions[0]!.flow.edges).toHaveLength(2)
   })
 
+  it('turns v4 Parallel and Join nodes into fan-out wiring and parallel loops', () => {
+    const node = (kind: string, id: string, extra: object = {}) => ({ id, key: id, title: id, kind, ...extra })
+    const edge = (source: string, sourceHandle: string, target: string) => ({ id: `${source}-${sourceHandle}-${target}`, source, sourceHandle, target })
+    const file = {
+      format: 'ai-editor',
+      version: 4,
+      sidebars: { left: [], right: [] },
+      sessions: [{
+        id: 's',
+        title: 'Old',
+        model: '',
+        flow: {
+          nodes: [
+            node('start', 'start'),
+            node('parallel', 'fan', { branches: [{ id: 'a', label: 'Skeptic' }, { id: 'b', label: 'Other' }] }),
+            node('segment', 'skeptic'),
+            node('segment', 'other'),
+            node('join', 'views', { wait: 'first', keepConversation: true }),
+            node('segment', 'weigh', { blocks: [{ id: 'm', kind: 'message', role: 'user', content: '{{nodes.views.output.skeptic}} / {{nodes.views.output.missing}} / {{nodes.views.output}}' }] }),
+            node('parallel', 'each', { mode: 'map', items: '[1, 2]' }),
+            node('segment', 'work'),
+            node('join', 'all'),
+            node('end', 'end', { output: '{{nodes.all.output}}' })
+          ],
+          edges: [
+            edge('start', 'out', 'fan'),
+            edge('fan', 'a', 'skeptic'),
+            edge('fan', 'b', 'other'),
+            edge('skeptic', 'out', 'views'),
+            edge('other', 'out', 'views'),
+            edge('views', 'out', 'weigh'),
+            edge('weigh', 'out', 'each'),
+            edge('each', 'each', 'work'),
+            edge('work', 'out', 'all'),
+            edge('all', 'out', 'end')
+          ]
+        }
+      }]
+    }
+
+    const { flow } = parseWorkspace(file).sessions[0]!
+    const links = flow.edges.map(e => `${e.source}.${e.sourceHandle}→${e.target}`).sort()
+
+    expect(flow.nodes.map(n => n.kind)).not.toContain('parallel')
+    expect(flow.nodes.map(n => n.kind)).not.toContain('join')
+    expect(links).toEqual([
+      'each.body→work',
+      'each.done→end',
+      'skeptic.out→weigh',
+      'other.out→weigh',
+      'start.out→other',
+      'start.out→skeptic',
+      'weigh.out→each',
+      'work.out→each'
+    ].sort())
+    const weigh = flow.nodes.find(n => n.key === 'weigh')!
+    expect(weigh).toMatchObject({ merge: { wait: 'first', keepMessages: true } })
+    expect(weigh.kind === 'segment' && weigh.blocks[0]).toMatchObject({ content: '{{nodes.skeptic.output}} / {{inputs}} / {{nodes.weigh.inputs}}' })
+    expect(flow.nodes.find(n => n.key === 'each')).toMatchObject({ kind: 'loop', mode: 'forEach', items: '[1, 2]', parallel: true })
+    expect(flow.nodes.find(n => n.key === 'end')).toMatchObject({ output: '{{nodes.each.output}}' })
+  })
+
   it('explains why a file cannot be opened', () => {
     expect(() => parseWorkspace({ hello: 'world' })).toThrow(InvalidDocumentError)
-    expect(() => parseWorkspace({ format: 'ai-editor', version: 5, sessions: [] })).toThrow('newer version')
+    expect(() => parseWorkspace({ format: 'ai-editor', version: 6, sessions: [] })).toThrow('newer version')
     expect(() => parseWorkspace({ format: 'ai-editor', version: 4, sessions: [] })).toThrow('damaged')
     expect(() => parseWorkspace({ format: 'ai-editor', version: 3, sessions: [] })).toThrow('damaged')
     expect(() => parseWorkspace({ format: 'ai-editor', version: 2, sessions: [{ id: 1 }] })).toThrow('damaged')

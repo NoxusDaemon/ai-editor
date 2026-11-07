@@ -216,16 +216,10 @@ function reflectionFlow(): Flow {
 
 function perspectivesFlow(): Flow {
   const start = createNode('start', { key: 'start', position: at(0, 180), input: 'Should a small team switch to a four-day working week?' })
-  const fanOut = createNode('parallel', {
-    key: 'ask_three_ways',
-    title: 'Ask three ways',
-    position: at(300, 180),
-    branches: [{ id: createId(), label: 'Optimist' }, { id: createId(), label: 'Skeptic' }, { id: createId(), label: 'Pragmatist' }]
-  })
   const panel = createNode('group', {
     key: 'panel',
     title: 'Panel',
-    position: at(620, -20),
+    position: at(320, -20),
     width: 360,
     height: 520,
     context: 'isolated',
@@ -237,25 +231,22 @@ function perspectivesFlow(): Flow {
   const optimist = view('optimist', 'Optimist', 60, 'You see the opportunities in any change.')
   const skeptic = view('skeptic', 'Skeptic', 220, 'You look for the risks and hidden costs in any change.')
   const pragmatist = view('pragmatist', 'Pragmatist', 380, 'You care about what it would take to make a change work in practice.')
-  const views = createNode('join', { key: 'views', title: 'Views', position: at(1060, 180) })
-  const weigh = segment('weigh', 'Weigh them up', 1360, 180, [
-    user('Question: {{input}}\n\nOptimist: {{nodes.views.output.optimist}}\n\nSkeptic: {{nodes.views.output.skeptic}}\n\nPragmatist: {{nodes.views.output.pragmatist}}\n\nWeigh these views and give a balanced recommendation.')
+  const weigh = segment('weigh', 'Weigh them up', 780, 180, [
+    user('Question: {{input}}\n\nWeigh the views above and give a balanced recommendation.')
   ])
-  const end = createNode('end', { key: 'end', position: at(1700, 180) })
+  const end = createNode('end', { key: 'end', position: at(1120, 180) })
   const tip = createNode('note', {
     key: 'tip',
-    position: at(300, 400),
-    text: 'The three branches run at the same time, each on its own copy of the conversation. The Join collects their replies by branch name.'
+    position: at(0, 400),
+    text: 'Start has three connections, so the three views run at the same time, each on its own copy of the conversation. Weigh them up waits for all three and gets their replies as a message ({{inputs}} in templates).'
   })
-  return flowOf([start, fanOut, panel, optimist, skeptic, pragmatist, views, weigh, end, tip], [
-    [start, 'out', fanOut],
-    [fanOut, fanOut.branches[0]!.id, optimist],
-    [fanOut, fanOut.branches[1]!.id, skeptic],
-    [fanOut, fanOut.branches[2]!.id, pragmatist],
-    [optimist, 'out', views],
-    [skeptic, 'out', views],
-    [pragmatist, 'out', views],
-    [views, 'out', weigh],
+  return flowOf([start, panel, optimist, skeptic, pragmatist, weigh, end, tip], [
+    [start, 'out', optimist],
+    [start, 'out', skeptic],
+    [start, 'out', pragmatist],
+    [optimist, 'out', weigh],
+    [skeptic, 'out', weigh],
+    [pragmatist, 'out', weigh],
     [weigh, 'out', end]
   ])
 }
@@ -274,21 +265,20 @@ function mapReduceFlow(): Flow {
     position: at(300, 100),
     assignments: [{ id: createId(), name: 'parts', expression: 'split(trim(input), "\\n\\n")' }]
   })
-  const each = createNode('parallel', { key: 'each_part', title: 'Each part', position: at(600, 100), mode: 'map', items: 'vars.parts' })
-  const summarise = segment('summarise', 'Summarise a part', 900, 100, [
-    user('Summarise part {{branch.index + 1}} of {{branch.total}} in one sentence:\n\n{{branch.item}}')
+  const each = createNode('loop', { key: 'each_part', title: 'Each part, at once', position: at(600, 100), mode: 'forEach', items: 'vars.parts', max: 50, parallel: true })
+  const summarise = segment('summarise', 'Summarise a part', 900, 260, [
+    user('Summarise part {{loop.iteration}} of {{loop.total}} in one sentence:\n\n{{loop.item}}')
   ], { context: 'isolated', ephemeral: true, temperature: 0 })
-  const summaries = createNode('join', { key: 'summaries', title: 'Summaries', position: at(1220, 100) })
-  const combine = segment('combine', 'Combine', 1520, 100, [
-    user('Combine these summaries into one short paragraph:\n\n{{join(nodes.summaries.output, " ")}}')
+  const combine = segment('combine', 'Combine', 940, 0, [
+    user('Combine these summaries into one short paragraph:\n\n{{join(nodes.each_part.output, " ")}}')
   ])
-  const end = createNode('end', { key: 'end', position: at(1860, 100) })
-  return flowOf([start, split, each, summarise, summaries, combine, end], [
+  const end = createNode('end', { key: 'end', position: at(1280, 0) })
+  return flowOf([start, split, each, summarise, combine, end], [
     [start, 'out', split],
     [split, 'out', each],
-    [each, 'each', summarise],
-    [summarise, 'out', summaries],
-    [summaries, 'out', combine],
+    [each, 'body', summarise],
+    [summarise, 'out', each],
+    [each, 'done', combine],
     [combine, 'out', end]
   ])
 }

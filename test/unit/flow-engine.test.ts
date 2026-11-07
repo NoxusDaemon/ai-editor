@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createBlock, type ChatMessage, type GenerateStats } from '~/lib/blocks'
-import { normalizeMessages, runFlow, type AskRequest, type GenerateCall, type RunDeps, type RunEvent } from '~/lib/flow/engine'
+import { normalizeMessages, runFlow, type CachedReply, type GenerateCall, type PreparedSegment, type RunDeps, type RunEvent } from '~/lib/flow/engine'
 import { FLOW_TEMPLATES } from '~/lib/flow/templates'
-import { createEdge, createFlowSettings, createNode, type Flow, type FlowNode, type JoinNode, type ParallelNode } from '~/lib/flow/types'
+import { createEdge, createFlowSettings, createNode, type Flow, type FlowNode } from '~/lib/flow/types'
 
 type Reply = string | ((call: GenerateCall) => string)
 
@@ -370,65 +370,76 @@ function heldModel() {
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0))
 
-const parallel = (init: Partial<ParallelNode> = {}) => createNode('parallel', { key: 'fan', ...init })
-const join = (init: Partial<JoinNode> = {}) => createNode('join', { key: 'meet', ...init })
 const set = (key: string, name: string, expression: string) =>
   createNode('set', { key, assignments: [{ id: key, name, expression }] })
 
-describe('runFlow: parallel branches', () => {
-  it('runs branches at the same time and collects their outputs by name, in branch order', async () => {
+describe('runFlow: paths at the same time', () => {
+  it('runs every edge of an output at once, and waits for all of them where they meet', async () => {
     const s = start()
-    const fan = parallel({ branches: [{ id: 'a', label: 'Critic A' }, { id: 'b', label: 'Critic B' }] })
-    const a = segment('a', 'Review as A')
-    const b = segment('b', 'Review as B')
-    const meet = join()
-    const e = end()
-    const flow = flowOf([s, fan, a, b, meet, e], [[s, 'out', fan], [fan, 'a', a], [fan, 'b', b], [a, 'out', meet], [b, 'out', meet], [meet, 'out', e]])
+    const a = segment('critic_a', 'Review as A', { title: 'Critic A', ephemeral: true })
+    const b = segment('critic_b', 'Review as B', { title: 'Critic B', ephemeral: true })
+    const weigh = segment('weigh', 'Pick the better review')
+    const flow = flowOf([s, a, b, weigh], [[s, 'out', a], [s, 'out', b], [a, 'out', weigh], [b, 'out', weigh]])
     const model = heldModel()
 
     const running = run(flow, model)
     await settle()
     expect(model.held).toHaveLength(2)
+    // B finishes first, but A comes first: it is first on the canvas.
     model.find('as B').reply('B is fine')
     await settle()
+    expect(model.held).toHaveLength(2)
     model.find('as A').reply('A has notes')
+    await settle()
+    const last = model.held.at(-1)!
+    expect(roles(last.call.messages)).toEqual([
+      'user: The paths that led here produced:\n\n### 1. Critic A\nA has notes\n\n### 2. Critic B\nB is fine\n\nPick the better review'
+    ])
+    last.reply('A wins')
     const result = await running
 
     expect(result.status).toBe('done')
-    expect(result.output).toEqual({ critic_a: 'A has notes', critic_b: 'B is fine' })
-    expect(Object.keys(result.output as object)).toEqual(['critic_a', 'critic_b'])
+    expect(result.nodes.weigh).toMatchObject({ output: 'A wins', inputs: ['A has notes', 'B is fine'] })
     expect(result.steps.map(step => [step.title, step.branch])).toEqual([
       ['Start', undefined],
-      ['Parallel', undefined],
-      ['Segment', 'Critic A'],
-      ['Segment', 'Critic B'],
-      ['Join', undefined],
-      ['End', undefined]
+      ['Critic A', 'Critic A'],
+      ['Critic B', 'Critic B'],
+      ['Segment', undefined]
     ])
-    expect(result.steps.find(step => step.kind === 'join')!.via).toHaveLength(2)
-    expect(result.transcript).toEqual([])
+    expect(result.steps.at(-1)!.via).toHaveLength(2)
   })
 
-  it('gives each branch its own copy of the run, merged in branch order whichever finishes first', async () => {
+  it('handles any number of paths, and lets a template read them as inputs', async () => {
     const s = start()
-    const fan = parallel({ branches: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] })
+    const views = ['one', 'two', 'three', 'four'].map(key => segment(key, `View ${key}`, { ephemeral: true }))
+    const e = end('{{join(inputs, "|")}}')
+    const flow = flowOf([s, ...views, e], [...views.map(v => [s, 'out', v] as [FlowNode, string, FlowNode]), ...views.map(v => [v, 'out', e] as [FlowNode, string, FlowNode])])
+    const reply = (call: GenerateCall) => call.messages.at(-1)!.content.replace('View ', '')
+    const model = scriptedModel(reply, reply, reply, reply)
+
+    const result = await run(flow, model)
+
+    expect(result.output).toBe('one|two|three|four')
+    expect(model.calls).toHaveLength(4)
+  })
+
+  it('gives each path its own copy of the run, merged in a fixed order whichever finishes first', async () => {
+    const s = start()
     const a1 = segment('a1', 'First in A')
     const a2 = segment('a2', 'Second in A')
     const setA = set('set_a', 'winner', '"a"')
     const b1 = segment('b1', 'Only in B')
     const setB = set('set_b', 'winner', '"b"')
-    const meet = join({ keepConversation: true })
     const e = end('{{vars.winner}}')
-    const flow = flowOf([s, fan, a1, a2, setA, b1, setB, meet, e], [
-      [s, 'out', fan],
-      [fan, 'a', a1],
+    e.merge.keepMessages = true
+    const flow = flowOf([s, a1, a2, setA, b1, setB, e], [
+      [s, 'out', a1],
       [a1, 'out', a2],
       [a2, 'out', setA],
-      [setA, 'out', meet],
-      [fan, 'b', b1],
+      [setA, 'out', e],
+      [s, 'out', b1],
       [b1, 'out', setB],
-      [setB, 'out', meet],
-      [meet, 'out', e]
+      [setB, 'out', e]
     ])
     const model = heldModel()
 
@@ -440,203 +451,258 @@ describe('runFlow: parallel branches', () => {
     expect(roles(model.find('Second in A').call.messages)).toEqual(['user: First in A', 'assistant: a1 done', 'user: Second in A'])
     model.find('Second in A').reply('a2 done')
     await settle()
-    // B finishes last, and comes last in branch order too, so its variable wins.
     model.find('Only in B').reply('b1 done')
     const result = await running
 
+    // B comes after A, so its variable wins.
     expect(result.output).toBe('b')
     expect(result.transcript.map(m => m.content)).toEqual(['First in A', 'a1 done', 'Second in A', 'a2 done', 'Only in B', 'b1 done'])
     expect(result.nodes.a2).toMatchObject({ output: 'a2 done', visits: 1 })
   })
 
-  it('merges in branch order even when the last branch finishes first', async () => {
+  it('keeps a variable only one path changed, whatever the order', async () => {
     const s = start()
-    const fan = parallel({ branches: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] })
-    const slow = segment('slow', 'Slow')
-    const setA = set('set_a', 'winner', '"a"')
-    const setB = set('set_b', 'winner', '"b"')
-    const meet = join()
-    const e = end('{{vars.winner}}')
-    const flow = flowOf([s, fan, slow, setA, setB, meet, e], [
-      [s, 'out', fan],
-      [fan, 'a', slow],
-      [slow, 'out', setA],
-      [setA, 'out', meet],
-      [fan, 'b', setB],
-      [setB, 'out', meet],
-      [meet, 'out', e]
-    ])
-    const model = heldModel()
+    const init = set('init', 'x', '1')
+    const changes = set('changes', 'x', '2')
+    const reads = set('reads', 'y', 'vars.x')
+    const e = end('{{vars.x}}/{{vars.y}}')
+    // The path that doesn't change x comes last, but must not undo the change.
+    const flow = flowOf([s, init, changes, reads, e], [[s, 'out', init], [init, 'out', changes], [init, 'out', reads], [changes, 'out', e], [reads, 'out', e]])
 
-    const running = run(flow, model)
-    await settle()
-    model.find('Slow').reply('done at last')
-    const result = await running
+    const result = await run(flow, scriptedModel())
 
-    expect(result.output).toBe('b')
+    expect(result.output).toBe('2/1')
   })
 
-  it('runs a path for each item, at most `concurrency` at a time, keeping item order', async () => {
+  it('drops the paths’ messages where they meet unless asked to keep them', async () => {
     const s = start()
-    const fan = parallel({ mode: 'map', items: 'split(input)', concurrency: 2 })
-    const each = segment('each', 'Describe {{branch.item}} ({{branch.index + 1}} of {{branch.total}})')
-    const meet = join()
-    const flow = flowOf([s, fan, each, meet], [[s, 'out', fan], [fan, 'each', each], [each, 'out', meet]])
-    const model = heldModel()
+    const a = segment('a', 'Path A')
+    const b = segment('b', 'Path B')
+    const after = segment('after', 'After', { showInputs: false })
+    const model = scriptedModel('from a', 'from b', 'done')
 
-    const running = run(flow, model, 'red, green, blue')
-    await settle()
-    expect(model.held.map(h => h.call.messages.at(-1)!.content)).toEqual(['Describe red (1 of 3)', 'Describe green (2 of 3)'])
-    model.find('green').reply('Grass')
-    await settle()
-    expect(model.held).toHaveLength(3)
-    model.find('blue').reply('Sky')
-    model.find('red').reply('Fire')
-    const result = await running
+    await run(flowOf([s, a, b, after], [[s, 'out', a], [s, 'out', b], [a, 'out', after], [b, 'out', after]]), model)
 
-    expect(result.output).toEqual(['Fire', 'Grass', 'Sky'])
-    expect(result.nodes.each!.visits).toBe(3)
-    expect(result.steps.filter(step => step.kind === 'segment').map(step => step.branch)).toEqual(['Item 1', 'Item 2', 'Item 3'])
+    expect(roles(model.calls[2]!.messages)).toEqual(['user: After'])
   })
 
-  it('goes straight to the Join when there are no items', async () => {
+  it('doesn’t wait for a path that went another way', async () => {
     const s = start()
-    const fan = parallel({ mode: 'map', items: '[]' })
-    const each = segment('each', 'Never')
-    const meet = join()
-    const model = scriptedModel()
-    const result = await run(flowOf([s, fan, each, meet], [[s, 'out', fan], [fan, 'each', each], [each, 'out', meet]]), model)
-
-    expect(result).toMatchObject({ status: 'done', output: [] })
-    expect(model.generate).not.toHaveBeenCalled()
-  })
-
-  it('can take the first branch to finish and stop the others', async () => {
-    const s = start()
-    const fan = parallel({ branches: [{ id: 'a', label: 'Slow' }, { id: 'b', label: 'Fast' }] })
-    const a = segment('a', 'Think slowly')
-    const b = segment('b', 'Think fast')
-    const meet = join({ wait: 'first' })
-    const flow = flowOf([s, fan, a, b, meet], [[s, 'out', fan], [fan, 'a', a], [fan, 'b', b], [a, 'out', meet], [b, 'out', meet]])
-    const model = heldModel()
-
-    const running = run(flow, model)
-    await settle()
-    model.find('fast').reply('Quick answer')
-    const result = await running
-
-    expect(result).toMatchObject({ status: 'done', output: 'Quick answer' })
-    expect(result.steps.find(step => step.nodeId === a.id)!.status).toBe('stopped')
-    expect(result.steps.find(step => step.kind === 'join')!.detail).toBe('“Fast” finished first')
-  })
-
-  it('stops the other branches when one fails, and takes the Join’s failure path if connected', async () => {
-    const s = start()
-    const fan = parallel({ branches: [{ id: 'a', label: 'Good' }, { id: 'b', label: 'Bad' }] })
-    const a = segment('a', 'Be good')
-    const b = segment('b', 'Be bad')
-    const meet = join()
-    const recover = createNode('end', { key: 'recover', output: 'Recovered from {{error}}' })
-    const links: [FlowNode, string, FlowNode][] = [[s, 'out', fan], [fan, 'a', a], [fan, 'b', b], [a, 'out', meet], [b, 'out', meet]]
-    const generate = vi.fn(async (call: GenerateCall): Promise<GenerateStats> => {
-      if (call.messages.at(-1)!.content === 'Be bad') {
-        await settle()
-        throw new Error('model crashed')
-      }
-      return new Promise((_, reject) => call.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))))
-    })
-
-    const failed = await run(flowOf([s, fan, a, b, meet], links), { generate })
-    expect(failed).toMatchObject({ status: 'error', error: 'Bad: model crashed' })
-    expect(failed.steps.find(step => step.nodeId === a.id)!.status).toBe('stopped')
-    expect(failed.steps.find(step => step.nodeId === b.id)).toMatchObject({ status: 'error', error: 'model crashed' })
-
-    const recovered = await run(flowOf([s, fan, a, b, meet, recover], [...links, [meet, 'error', recover]]), { generate })
-    expect(recovered).toMatchObject({ status: 'done', output: 'Recovered from Bad: model crashed' })
-    expect(recovered.steps.find(step => step.kind === 'join')).toMatchObject({ status: 'error', handle: 'error' })
-  })
-
-  it('runs nested Parallel nodes, each meeting at its own Join', async () => {
-    const s = start()
-    const outer = parallel({ key: 'outer', mode: 'map', items: '["x", "y"]' })
-    const keep = set('keep', 'item', 'branch.item')
-    const inner = parallel({ key: 'inner', branches: [{ id: 'up', label: 'Up' }, { id: 'down', label: 'Down' }] })
-    const up = set('up_set', 'v', 'upper(vars.item)')
-    const down = set('down_set', 'v', 'vars.item + "!"')
-    const innerJoin = join({ key: 'inner_join' })
-    const outerJoin = join({ key: 'outer_join' })
-    const flow = flowOf([s, outer, keep, inner, up, down, innerJoin, outerJoin], [
-      [s, 'out', outer],
-      [outer, 'each', keep],
-      [keep, 'out', inner],
-      [inner, 'up', up],
-      [up, 'out', innerJoin],
-      [inner, 'down', down],
-      [down, 'out', innerJoin],
-      [innerJoin, 'out', outerJoin]
-    ])
+    const check = createNode('condition', { key: 'check', branches: [{ id: 'yes', label: 'Yes', expression: 'true' }] })
+    const a = set('a', 'via', '"a"')
+    const b = set('b', 'via', '"b"')
+    const meet = set('meet', 'met', 'true')
+    const e = end('{{vars.via}}')
+    const flow = flowOf([s, check, a, b, meet, e], [[s, 'out', check], [check, 'yes', a], [check, 'else', b], [a, 'out', meet], [b, 'out', meet], [meet, 'out', e]])
 
     const result = await run(flow, scriptedModel())
 
     expect(result.status).toBe('done')
-    expect(result.output).toEqual([{ up: { v: 'X' }, down: { v: 'x!' } }, { up: { v: 'Y' }, down: { v: 'y!' } }])
-    expect(result.steps.find(step => step.nodeId === down.id)!.branch).toBe('Item 1 › Down')
+    expect(result.output).toBe('a')
+    expect(result.nodes.meet!.visits).toBe(1)
+  })
+
+  it('doesn’t wait for a path that ended somewhere else', async () => {
+    const s = start()
+    const long = segment('long', 'Long way')
+    const short = set('short', 'x', '1')
+    const nowhere = set('nowhere', 'y', '2')
+    const meet = set('meet', 'z', '3')
+    const flow = flowOf([s, long, short, nowhere, meet], [[s, 'out', long], [s, 'out', short], [s, 'out', nowhere], [long, 'out', meet], [short, 'out', meet]])
+
+    const result = await run(flow, scriptedModel('done'))
+
+    expect(result.status).toBe('done')
+    expect(result.nodes.meet).toMatchObject({ visits: 1, inputs: ['done', { x: 1 }] })
+  })
+
+  it('can take the first path to arrive and stop the others', async () => {
+    const s = start()
+    const fast = segment('fast', 'Fast')
+    const slow = segment('slow', 'Slow')
+    const e = end()
+    e.merge.wait = 'first'
+    const flow = flowOf([s, fast, slow, e], [[s, 'out', slow], [s, 'out', fast], [slow, 'out', e], [fast, 'out', e]])
+    const model = heldModel()
+
+    const running = run(flow, model)
+    await settle()
+    model.find('Fast').reply('quick')
+    const result = await running
+
+    expect(result.output).toBe('quick')
+    expect(result.steps.find(step => step.title === 'Segment' && step.status === 'stopped')).toBeDefined()
+  })
+
+  it('limits how many replies are generated at once', async () => {
+    const s = start()
+    const views = ['a', 'b', 'c'].map(key => segment(key, `View ${key}`))
+    const flow = flowOf([s, ...views], views.map(v => [s, 'out', v]), createFlowSettings({ concurrency: 2 }))
+    const model = heldModel()
+
+    const running = run(flow, model)
+    await settle()
+    expect(model.held).toHaveLength(2)
+    model.held[0]!.reply('one')
+    await settle()
+    expect(model.held).toHaveLength(3)
+    model.held[1]!.reply('two')
+    model.held[2]!.reply('three')
+    expect((await running).status).toBe('done')
+  })
+
+  it('runs a loop’s iterations at the same time, with their results in item order', async () => {
+    const s = start()
+    const each = createNode('loop', { key: 'each', mode: 'forEach', items: '["x", "y", "z"]', parallel: true })
+    const work = segment('work', 'Work on {{loop.item}} ({{loop.iteration}} of {{loop.total}})', { ephemeral: true })
+    const e = end('{{nodes.each.output}}')
+    const flow = flowOf([s, each, work, e], [[s, 'out', each], [each, 'body', work], [work, 'out', each], [each, 'done', e]])
+    const model = heldModel()
+
+    const running = run(flow, model)
+    await settle()
+    expect(model.held.map(h => h.call.messages.at(-1)!.content)).toEqual(['Work on x (1 of 3)', 'Work on y (2 of 3)', 'Work on z (3 of 3)'])
+    model.find('on z').reply('Z')
+    model.find('on x').reply('X')
+    await settle()
+    model.find('on y').reply('Y')
+    const result = await running
+
+    expect(result.output).toEqual(['X', 'Y', 'Z'])
+    expect(result.steps.filter(step => step.kind === 'loop').map(step => step.detail)).toEqual([
+      '3 iterations at the same time',
+      'Done after 3 iterations, at the same time'
+    ])
+  })
+
+  it('goes straight on when a parallel loop has nothing to repeat', async () => {
+    const s = start()
+    const each = createNode('loop', { key: 'each', mode: 'forEach', items: '[]', parallel: true })
+    const work = segment('work', 'never')
+    const e = end('{{len(nodes.each.output)}}')
+    const flow = flowOf([s, each, work, e], [[s, 'out', each], [each, 'body', work], [work, 'out', each], [each, 'done', e]])
+
+    const result = await run(flow, scriptedModel())
+
+    expect(result.output).toBe(0)
+  })
+
+  it('stops the other paths when one fails, unless it has an error path', async () => {
+    const s = start()
+    const bad = segment('bad', 'Bad', { schema: '{"type":"object"}', retries: 0 })
+    const slow = segment('slow', 'Slow')
+    const flow = flowOf([s, bad, slow], [[s, 'out', bad], [s, 'out', slow]])
+    const model = heldModel()
+
+    const running = run(flow, model)
+    await settle()
+    model.find('Bad').reply('not json')
+    const result = await running
+
+    expect(result.status).toBe('error')
+    expect(result.error).toContain('doesn\'t match its schema')
+    expect(result.steps.find(step => step.title === 'Segment' && step.nodeId === slow.id)!.status).toBe('stopped')
+  })
+
+  it('ends the run, stopping the other paths, when one reaches End', async () => {
+    const s = start()
+    const quick = end('quick')
+    const slow = segment('slow', 'Slow')
+    const flow = flowOf([s, quick, slow], [[s, 'out', slow], [s, 'out', quick]])
+    const model = heldModel()
+
+    const result = await run(flow, model)
+
+    expect(result.status).toBe('done')
+    expect(result.output).toBe('quick')
   })
 
   it('asks one question at a time', async () => {
     const s = start()
-    const fan = parallel({ branches: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] })
-    const qa = createNode('ask', { key: 'qa', prompt: 'First?' })
-    const qb = createNode('ask', { key: 'qb', prompt: 'Second?' })
-    const meet = join()
-    const flow = flowOf([s, fan, qa, qb, meet], [[s, 'out', fan], [fan, 'a', qa], [fan, 'b', qb], [qa, 'out', meet], [qb, 'out', meet]])
+    const first = createNode('ask', { key: 'first', prompt: 'One?' })
+    const second = createNode('ask', { key: 'second', prompt: 'Two?' })
+    const flow = flowOf([s, first, second], [[s, 'out', first], [s, 'out', second]])
     let open = 0
     let most = 0
-    const ask = vi.fn(async ({ prompt }: AskRequest) => {
+    const ask = vi.fn(async () => {
       most = Math.max(most, ++open)
       await settle()
       open--
-      return prompt.replace('?', '!')
+      return 'ok'
     })
 
     const result = await run(flow, { ...scriptedModel(), ask })
 
+    expect(result.status).toBe('done')
     expect(ask).toHaveBeenCalledTimes(2)
     expect(most).toBe(1)
-    expect(result.output).toEqual({ a: 'First!', b: 'Second!' })
   })
 
-  it('stops every branch when the run is stopped', async () => {
-    const controller = new AbortController()
+  it('stops every path when the run is stopped', async () => {
     const s = start()
-    const fan = parallel({ mode: 'map', items: '[1, 2, 3]' })
-    const each = segment('each', 'Item {{branch.item}}')
-    const meet = join()
+    const a = segment('a', 'A')
+    const b = segment('b', 'B')
+    const controller = new AbortController()
     const model = heldModel()
 
-    const running = run(flowOf([s, fan, each, meet], [[s, 'out', fan], [fan, 'each', each], [each, 'out', meet]]), model, 'x', controller.signal)
+    const running = run(flowOf([s, a, b], [[s, 'out', a], [s, 'out', b]]), model, 'hi', controller.signal)
     await settle()
     controller.abort()
     const result = await running
 
     expect(result.status).toBe('stopped')
-    expect(result.steps.filter(step => step.kind === 'segment').map(step => step.status)).toEqual(['stopped', 'stopped', 'stopped'])
+    expect(result.steps.filter(step => step.kind === 'segment').map(step => step.status)).toEqual(['stopped', 'stopped'])
+  })
+})
+
+describe('runFlow: up to a segment', () => {
+  it('runs only what leads to the segment, then hands it what a run gives it', async () => {
+    const s = start()
+    const first = segment('first', 'Hello {{input}}')
+    const elsewhere = segment('elsewhere', 'Not on the way')
+    const target = segment('target', 'Now me', { context: 'window', window: 1 })
+    const after = segment('after', 'After')
+    const flow = flowOf([s, first, elsewhere, target, after], [[s, 'out', first], [s, 'out', elsewhere], [first, 'out', target], [target, 'out', after]])
+    const model = scriptedModel('Hi Ada')
+    const finish = vi.fn(async (prepared: PreparedSegment) => {
+      expect(prepared.history).toEqual([{ role: 'assistant', content: 'Hi Ada' }])
+      expect(prepared.scope.input).toBe('Ada')
+      return { text: 'streamed' }
+    })
+
+    const result = await runFlow({ flow, model: 'm', input: 'Ada', signal: new AbortController().signal, until: target.id }, { ...model, finish })
+
+    expect(result).toMatchObject({ status: 'done', reached: true, output: 'streamed' })
+    expect(model.calls).toHaveLength(1)
+    expect(result.steps.map(step => step.nodeId)).toEqual([s.id, first.id, target.id])
   })
 
-  it('refuses to end the run inside a branch', async () => {
+  it('reuses replies for steps sent exactly the same thing', async () => {
     const s = start()
-    const fan = parallel({ branches: [{ id: 'a', label: 'A' }] })
-    const e = end()
-    const result = await run(flowOf([s, fan, e], [[s, 'out', fan], [fan, 'a', e]]), scriptedModel())
-    expect(result).toMatchObject({ status: 'error', error: expect.stringMatching(/Branches can't end the run/) })
+    const first = segment('first', 'Plan')
+    const target = segment('target', 'Answer')
+    const flow = flowOf([s, first, target], [[s, 'out', first], [first, 'out', target]])
+    const store = new Map<string, CachedReply>()
+    const cache = { get: (key: string) => store.get(key), set: (key: string, reply: CachedReply) => void store.set(key, reply) }
+    const model = scriptedModel('the plan')
+    const finish = async () => ({ text: 'answer' })
+
+    await runFlow({ flow, model: 'm', input: '', signal: new AbortController().signal, until: target.id }, { ...model, cache, finish })
+    const again = await runFlow({ flow, model: 'm', input: '', signal: new AbortController().signal, until: target.id }, { ...model, cache, finish })
+
+    expect(model.calls).toHaveLength(1)
+    expect(again.steps[1]).toMatchObject({ text: 'the plan', cached: true })
   })
 
-  it('passes the run on at a Join no Parallel node leads to', async () => {
+  it('says when the run went another way', async () => {
     const s = start()
-    const meet = join()
-    const e = end()
-    const result = await run(flowOf([s, meet, e], [[s, 'out', meet], [meet, 'out', e]]), scriptedModel(), 'hello')
-    expect(result).toMatchObject({ status: 'done', output: 'hello' })
+    const check = createNode('condition', { key: 'check', branches: [{ id: 'yes', label: 'Yes', expression: 'false' }] })
+    const target = segment('target', 'Me')
+    const flow = flowOf([s, check, target], [[s, 'out', check], [check, 'yes', target]])
+
+    const result = await runFlow({ flow, model: 'm', input: '', signal: new AbortController().signal, until: target.id }, { ...scriptedModel(), finish: async () => ({ text: 'x' }) })
+
+    expect(result).toMatchObject({ status: 'done', reached: false })
   })
 })
 

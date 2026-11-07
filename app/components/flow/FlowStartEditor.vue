@@ -94,6 +94,19 @@
         />
       </UFormField>
       <UFormField
+        label="Model calls at once"
+        help="The most replies generated at the same time, across every path running at once. LM Studio queues what a loaded model can't take yet; a model loaded with more parallel predictions answers several at once."
+      >
+        <UInput
+          type="number"
+          :min="1"
+          :model-value="settings.concurrency"
+          class="w-28"
+          data-testid="flow-concurrency"
+          @update:model-value="value => updateSettings({ concurrency: Math.max(1, Math.round(Number(value) || 1)) })"
+        />
+      </UFormField>
+      <UFormField
         label="Step limit"
         help="A run stops after this many steps, so a loop that never ends can't run forever."
       >

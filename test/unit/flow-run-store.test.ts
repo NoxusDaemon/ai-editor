@@ -31,7 +31,7 @@ describe('flow run store', () => {
       return { stopReason: 'eosFound' }
     })
 
-    expect(await flowRun.run(session.id)).toBe(true)
+    expect(await flowRun.run(session.id)).toMatchObject({ status: 'done' })
 
     const run = flowRun.runs[session.id]!
     expect(run).toMatchObject({ status: 'done', input: 'Hello there', output: 'General Kenobi' })
@@ -48,7 +48,7 @@ describe('flow run store', () => {
     const segment = session.flow.nodes.find(n => n.kind === 'segment')!
     workspace.updateNode(session.id, segment.id, { schema: '{ broken' })
 
-    expect(await flowRun.run(session.id)).toBe(false)
+    expect(await flowRun.run(session.id)).toBeNull()
 
     expect(llm.generate).not.toHaveBeenCalled()
     expect(dialogs.notify).toHaveBeenCalledWith(expect.objectContaining({ title: 'Fix 1 problem before running', color: 'error' }))

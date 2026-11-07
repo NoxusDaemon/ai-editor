@@ -1,24 +1,26 @@
 /**
  * Runs a flow. A small interpreter walks the graph from Start one node at a
  * time, like a state machine: each node does its work and names the output
- * handle to leave by; the edge on that handle decides what runs next. The run
- * ends at an End node, at a handle with nothing connected, or when stopped.
+ * handle to leave by; the edges on that handle decide what runs next.
  *
- * A Parallel node splits the walk into branches that run at the same time.
- * Each branch works on its own copy of the run's state (a frame), so branches
- * never see each other's changes. At the Join they are merged back in branch
- * order, never in the order they finished, so a run comes out the same however
- * long each branch takes.
+ * Paths run at the same time wherever an output has several edges: each path
+ * works on its own copy of the run's state (a frame). A node several edges lead
+ * into waits until every path that can still reach it has arrived (paths that
+ * went another way, e.g. down another case of a condition, aren't waited for),
+ * then runs once with their states merged: in a fixed order (where the paths'
+ * first nodes are on the canvas, top to bottom), never the order they finished,
+ * so a run comes out the same however long each path takes.
  *
  * Everything the run can see is in its scope:
  *   input       the run's input
  *   vars        variables (Set and Ask nodes, segments' "save as")
- *   nodes.<key> { output, text, visits, error } for every node that has run
- *   last        the output of the previous step
+ *   nodes.<key> { output, text, visits, error, inputs } for every node that has run
+ *   last        the output of the previous step (a list, where paths met)
+ *   inputs      what arrived at this step: one output, or one per path that met here
  *   loop        { index, iteration, item, total } of the loop being run
- *   branch      { name, index, item, total } of the Parallel branch being run
+ *   branch      { name, index, item, total } of the path being run, when paths split
  *   memory.<key> the current text of each memory
- *   error       the latest error, on an "On error" or "If a branch fails" path
+ *   error       the latest error, on an "On error" path
  *
  * Side effects (the model, embeddings, asking the user) come in through
  * `RunDeps`, so the engine has no I/O of its own and is fully unit-tested.
@@ -26,7 +28,7 @@
 import { isMessage, type ChatMessage, type GenerateStats } from '../blocks'
 import { gatherContext, memoryText, type RecalledContext } from './context'
 import { evaluate, formatValue, truthy } from './expression'
-import { branchLabel, branchNames, findNode, joinOf, nextEdge, resolveSettings, type ResolvedSettings } from './graph'
+import { findNode, hasFlowInput, incomingEdges, nextEdges, reachability, resolveSettings, type ResolvedSettings } from './graph'
 import { extractJson, parseSchema, validateJson } from './json-schema'
 import type { Chunk, RetrievalHit } from './retrieval'
 import { renderTemplate, renderValue } from './template'
@@ -37,12 +39,11 @@ import type {
   Flow,
   FlowEdge,
   FlowNode,
-  JoinNode,
   LoopNode,
   NodeKind,
-  ParallelNode,
   SegmentNode,
-  SetNode
+  SetNode,
+  StepNode
 } from './types'
 
 export interface GenerateCall {
@@ -61,18 +62,55 @@ export interface AskRequest {
   nodeId: string
   title: string
   prompt: string
-  /** Aborted when the run stops or the branch asking is cancelled: the question should go away. */
+  /** Aborted when the run stops or the path asking is cancelled: the question should go away. */
   signal: AbortSignal
 }
 
+/** A reply kept to be reused when a segment is sent exactly the same thing again. */
+export interface CachedReply {
+  text: string
+  reasoning: string
+  stats: GenerateStats
+}
+
+export interface ReplyCache {
+  /** Leave out to only fill the cache. */
+  get?(key: string): CachedReply | undefined
+  set(key: string, reply: CachedReply): void
+}
+
+/** What a run gives a segment, before its own messages. */
+export interface PreparedSegment {
+  node: SegmentNode
+  settings: ResolvedSettings
+  /** Placeholders in its messages are filled in from this. */
+  scope: Record<string, unknown>
+  /** The system prompt so far: the flow's and groups', then recalled memory and knowledge. */
+  system: string[]
+  /** The conversation it sees. */
+  history: ChatMessage[]
+  /** Memory and knowledge placed as messages, and the outputs of the paths that met here. */
+  injected: ChatMessage[]
+  recalled: RecalledContext[]
+  hits: RetrievalHit[]
+}
+
+export interface FinishedSegment {
+  text: string
+  stats?: GenerateStats
+}
+
 export interface RunDeps {
-  /** May be called several times at once, by branches of a Parallel node. */
+  /** May be called several times at once, by paths running at the same time. */
   generate(call: GenerateCall): Promise<GenerateStats>
   embed?(model: string, texts: string[], signal: AbortSignal): Promise<number[][]>
   /** Resolves to `null` if the person declines, which stops the run. Never called while a question is open. */
   ask?(request: AskRequest): Promise<string | null>
   onEvent?(event: RunEvent): void
   now?(): number
+  cache?: ReplyCache
+  /** For a run `until` a segment: gets that segment's reply, given what the run gives it (e.g. streaming into its blocks). */
+  finish?(segment: PreparedSegment, signal: AbortSignal): Promise<FinishedSegment>
 }
 
 export interface RunInput {
@@ -81,6 +119,11 @@ export interface RunInput {
   model: string
   input: string
   signal: AbortSignal
+  /**
+   * Run only as far as this segment ("run to here"): paths that can't lead to
+   * it are dropped, and the run ends once it has run.
+   */
+  until?: string
 }
 
 export interface TranscriptMessage extends ChatMessage {
@@ -93,6 +136,8 @@ export interface NodeResult {
   text: string
   visits: number
   error: string | null
+  /** Where several paths met at the node: what each brought, in order. */
+  inputs?: unknown[]
 }
 
 export type StepStatus = 'running' | 'done' | 'error' | 'stopped'
@@ -105,18 +150,18 @@ export interface RunStep {
   nodeId: string
   kind: NodeKind
   title: string
-  /** How many times the node has run, including this time (within its branch). */
+  /** How many times the node has run, including this time (on this path). */
   visit: number
   status: StepStatus
   startedAt: number
   finishedAt?: number
-  /** Summary, e.g. the branch taken or the loop iteration. */
+  /** Summary, e.g. the case taken or the loop iteration. */
   detail?: string
   /** Output handle the run left by. */
   handle?: string
-  /** Edges the run arrived by: one, or several for a Join. */
+  /** Edges the run arrived by: one, or several where paths met. */
   via?: string[]
-  /** The Parallel branch the step ran in, e.g. "Critic" or "Item 2 › Critic". */
+  /** The path the step ran on, where paths split, e.g. "Critic" or "Item 2 › Critic". */
   branch?: string
   model?: string
   /** Exactly what was sent to the model (last attempt). */
@@ -130,6 +175,8 @@ export interface RunStep {
   hits?: RetrievalHit[]
   stats?: GenerateStats
   error?: string
+  /** The reply was reused from an earlier run rather than generated again. */
+  cached?: boolean
 }
 
 export interface RunSnapshot {
@@ -151,6 +198,8 @@ export interface RunResult extends RunSnapshot {
   steps: RunStep[]
   /** Entries of store memories with "keep between runs" on, to save back into the flow. */
   memory: Record<string, string[]>
+  /** For a run `until` a segment: whether it got there. */
+  reached?: boolean
 }
 
 /** A problem with the flow itself, reported to the user as is. */
@@ -164,9 +213,18 @@ class StoppedError extends Error {
 
 const MAX_STORED_ENTRIES = 1000
 
+interface Entry {
+  text: string
+  /** When it was written (see `Frame`). */
+  stamp: number
+}
+
 interface LoopState {
   index: number
   items?: unknown[]
+  /** Iterations running at the same time belong to one activation of the loop. */
+  activation?: number
+  total?: number
 }
 
 interface BranchInfo {
@@ -174,31 +232,48 @@ interface BranchInfo {
   index: number
   item: unknown
   total: number
+  /** Shown in the run panel. */
+  label: string
 }
 
 /**
- * The state a walk works on. The main path has one; each Parallel branch gets
- * a copy of its parent's, merged back at the Join.
+ * The state one path works on. Every change is stamped from one counter for
+ * the whole run, so when paths meet, what each changed since they split (its
+ * stamps are newer than the split) can be told from what they all inherited.
  */
 interface Frame {
   transcript: TranscriptMessage[]
   vars: Record<string, unknown>
+  varStamps: Record<string, number>
   results: Record<string, NodeResult>
-  /** Entries of every store memory, as this frame sees them. */
-  memory: Map<string, string[]>
-  /** Entries this frame added to store memories, to merge into its parent. */
-  written: Map<string, string[]>
+  resultStamps: Record<string, number>
+  /** Stamps of every visit to each node, so visits on several paths add up when they meet. */
+  visitStamps: Record<string, number[]>
+  memory: Map<string, Entry[]>
   loops: Map<string, LoopState>
   loopStack: string[]
   last: unknown
   lastError: string | null
-  branch: BranchInfo | null
-  /** Where the frame sits, e.g. "Item 2 › Critic"; empty on the main path. */
-  path: string
-  /** The Join this branch ends at. */
-  joinId: string | null
-  signal: AbortSignal
+  inputs: unknown[]
+  /** Titles of the nodes `inputs` came from. */
+  inputsFrom: string[]
+  /** A parallel loop's iteration results, by index, once they met again. */
+  loopOutput?: unknown[]
+  branches: BranchInfo[]
+  /** Which branch of each split this path took, from the first split on: orders paths that meet. */
+  lineage: number[]
+  /** The stamp of each of those splits. */
+  forkStamps: number[]
+  /** Node it is at: running it, or waiting there for other paths. */
+  at: string
+  /** Title of the node its output came from. */
+  from: string
+  waiting: boolean
+  arrivedBy: string[]
+  controller: AbortController
 }
+
+type Outcome = { kind: 'end', frame: Frame } | { kind: 'error', error: unknown } | { kind: 'declined' }
 
 /** Joins consecutive messages from the same role, which many chat templates require. Drops empty ones. */
 export function normalizeMessages(messages: readonly ChatMessage[]): ChatMessage[] {
@@ -217,11 +292,43 @@ export function schemaInstructions(schema: object): string {
   return `Reply with only a JSON value that matches this JSON Schema, with no other text:\n\`\`\`json\n${JSON.stringify(schema, null, 2)}\n\`\`\``
 }
 
+/** Everything sent to the model for a segment: its system prompt, the conversation, then its own messages. */
+export function assembleMessages(prepared: PreparedSegment, own: readonly ChatMessage[], extraSystem: readonly string[] = []): ChatMessage[] {
+  const system = [...prepared.system, ...own.filter(m => m.role === 'system').map(m => m.content), ...extraSystem]
+  return normalizeMessages([
+    { role: 'system', content: system.join('\n\n') },
+    ...prepared.history,
+    ...prepared.injected,
+    ...own.filter(m => m.role !== 'system')
+  ])
+}
+
+/** The outputs of the paths that met at a segment, as a message for it. */
+export function inputsMessage(inputs: readonly unknown[], from: readonly string[]): string {
+  const parts = inputs.map((input, i) => `### ${i + 1}. ${from[i] || `Path ${i + 1}`}\n${formatValue(input).trim() || '(nothing)'}`)
+  return `The paths that led here produced:\n\n${parts.join('\n\n')}`
+}
+
 const label = (node: FlowNode) => node.title.trim() || node.key
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`
 
-export async function runFlow({ flow, model, input, signal }: RunInput, deps: RunDeps): Promise<RunResult> {
+const listOf = (value: unknown): unknown[] => Array.isArray(value) ? value : value == null ? [] : [value]
+
+/** Orders paths by the branches they took, so merges never depend on timing. */
+function byLineage(a: Frame, b: Frame): number {
+  for (let i = 0; i < Math.max(a.lineage.length, b.lineage.length); i++) {
+    const x = a.lineage[i] ?? -1
+    const y = b.lineage[i] ?? -1
+    if (x !== y) return x - y
+    const sx = a.forkStamps[i] ?? -1
+    const sy = b.forkStamps[i] ?? -1
+    if (sx !== sy) return sx - sy
+  }
+  return 0
+}
+
+export async function runFlow({ flow, model, input, signal, until }: RunInput, deps: RunDeps): Promise<RunResult> {
   const now = deps.now ?? Date.now
   const steps: RunStep[] = []
   /** Reports an event, keeping the steps returned at the end up to date too (step ids are their index). */
@@ -233,77 +340,172 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
   const chunkCache = new Map<string, Chunk[]>()
   const vectorCache = new Map<string, number[]>()
   const maxSteps = Math.max(1, Math.floor(flow.settings.maxSteps) || 1)
-  /** Steps taken so far, across every branch. */
+  const reach = reachability(flow)
+  const canReach = (from: string, to: string) => reach.get(from)?.has(to) ?? false
+  const leadsOn = (id: string) => !until || id === until || canReach(id, until)
+  const merging = new Set(flow.nodes.filter(node => incomingEdges(flow, node.id).length > 1).map(node => node.id))
+
+  /** Steps taken so far, across every path. */
   let count = 0
-  /** Questions wait for the one before them, so branches never open two at once. */
+  /** Questions wait for the one before them, so paths never open two at once. */
   let asking: Promise<unknown> = Promise.resolve()
+  let clock = 0
+  const tick = () => ++clock
+
+  // ── Model calls at once ──────────────────────────────────────────────
+  const limit = Math.max(1, Math.floor(flow.settings.concurrency) || 1)
+  let active = 0
+  const queue: (() => void)[] = []
+  async function withSlot<T>(slotSignal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    if (active < limit) {
+      active++
+    } else {
+      // A finishing call hands its slot straight over, so nothing can jump the queue.
+      await new Promise<void>((resolve, reject) => {
+        const take = () => {
+          slotSignal.removeEventListener('abort', cancel)
+          resolve()
+        }
+        const cancel = () => {
+          queue.splice(queue.indexOf(take), 1)
+          reject(new StoppedError('Stopped'))
+        }
+        if (slotSignal.aborted) return reject(new StoppedError('Stopped'))
+        slotSignal.addEventListener('abort', cancel, { once: true })
+        queue.push(take)
+      })
+    }
+    try {
+      return await work()
+    } finally {
+      const next = queue.shift()
+      if (next) next()
+      else active--
+    }
+  }
+
+  // ── Paths ────────────────────────────────────────────────────────────
+  /** Stopping the run, a failure or reaching End stops every path. */
+  const all = new AbortController()
+  const stopAll = () => all.abort()
+  signal.addEventListener('abort', stopAll)
+
+  function controllerFor(): AbortController {
+    const controller = new AbortController()
+    if (all.signal.aborted) controller.abort()
+    else all.signal.addEventListener('abort', () => controller.abort(), { once: true })
+    return controller
+  }
+
+  const live = new Set<Frame>()
+  const groups = new Map<string, { node: StepNode, frames: Frame[], since: number }>()
+  const ended: Frame[] = []
+  let outcome = null as Outcome | null
+  let latest: Frame | null = null
+  let finishRun!: () => void
+  const finished = new Promise<void>((resolve) => {
+    finishRun = resolve
+  })
 
   const root: Frame = {
     transcript: [],
     vars: {},
+    varStamps: {},
     results: {},
+    resultStamps: {},
+    visitStamps: {},
     memory: new Map(),
-    written: new Map(),
     loops: new Map(),
     loopStack: [],
     last: null,
     lastError: null,
-    branch: null,
-    path: '',
-    joinId: null,
-    signal
+    inputs: [],
+    inputsFrom: [],
+    branches: [],
+    lineage: [],
+    forkStamps: [],
+    at: '',
+    from: '',
+    waiting: false,
+    arrivedBy: [],
+    controller: controllerFor()
   }
   for (const node of flow.nodes) {
-    if (node.kind === 'memory' && node.memory === 'store') root.memory.set(node.id, [...node.entries])
+    if (node.kind === 'memory' && node.memory === 'store') root.memory.set(node.id, node.entries.map(text => ({ text, stamp: 0 })))
   }
 
   const throwIfStopped = (f: Frame) => {
-    if (f.signal.aborted) throw new StoppedError('Stopped')
+    if (f.controller.signal.aborted) throw new StoppedError('Stopped')
   }
 
-  function writeMemory(f: Frame, id: string, entry: string) {
+  const entriesOf = (f: Frame) => new Map([...f.memory].map(([id, entries]) => [id, entries.map(entry => entry.text)]))
+
+  function writeMemory(f: Frame, id: string, text: string) {
     const entries = f.memory.get(id)
     if (!entries) return
-    entries.push(entry)
+    entries.push({ text, stamp: tick() })
     if (entries.length > MAX_STORED_ENTRIES) entries.splice(0, entries.length - MAX_STORED_ENTRIES)
-    f.written.set(id, [...f.written.get(id) ?? [], entry])
+  }
+
+  function setVar(f: Frame, name: string, value: unknown) {
+    f.vars[name] = value
+    f.varStamps[name] = tick()
   }
 
   function scope(f: Frame): Record<string, unknown> {
     const top = f.loopStack.at(-1)
     const state = top ? f.loops.get(top) : undefined
     const loopNode = top ? findNode(flow, top) as LoopNode | undefined : undefined
+    const entries = entriesOf(f)
     const memoryScope: Record<string, string> = {}
-    for (const node of flow.nodes) if (node.kind === 'memory') memoryScope[node.key] = memoryText(node, f.memory.get(node.id) ?? [], f.transcript)
+    for (const node of flow.nodes) if (node.kind === 'memory') memoryScope[node.key] = memoryText(node, entries.get(node.id) ?? [], f.transcript)
+    const branch = f.branches.at(-1)
     return {
       input,
       vars: f.vars,
       nodes: f.results,
       last: f.last,
+      inputs: f.inputs,
       error: f.lastError,
       memory: memoryScope,
-      branch: f.branch ? { ...f.branch } : null,
+      branch: branch ? { name: branch.name, index: branch.index, item: branch.item, total: branch.total } : null,
       loop: state && loopNode
         ? {
             index: state.index,
             iteration: state.index + 1,
             item: state.items?.[state.index] ?? null,
-            total: state.items ? state.items.length : loopNode.mode === 'count' ? loopNode.count : null
+            total: state.total ?? (state.items ? state.items.length : loopNode.mode === 'count' ? loopNode.count : null)
           }
         : null
     }
   }
 
   function record(f: Frame, node: FlowNode, output: unknown, text = formatValue(output)) {
-    const previous = f.results[node.key]
-    f.results[node.key] = { output, text, visits: (previous?.visits ?? 0) + 1, error: null }
+    const stamp = tick()
+    const visits = [...f.visitStamps[node.key] ?? [], stamp]
+    f.visitStamps[node.key] = visits
+    f.resultStamps[node.key] = stamp
+    f.results[node.key] = { output, text, visits: visits.length, error: null, ...(f.inputs.length > 1 && { inputs: f.inputs }) }
     f.last = output
   }
 
-  function startStep(f: Frame, node: FlowNode, via: string[] = []): RunStep {
+  function recordError(f: Frame, node: FlowNode, message: string) {
+    const stamp = tick()
+    const visits = [...f.visitStamps[node.key] ?? [], stamp]
+    f.visitStamps[node.key] = visits
+    f.resultStamps[node.key] = stamp
+    f.results[node.key] = { output: null, text: '', visits: visits.length, error: message }
+    f.lastError = message
+    f.last = null
+  }
+
+  const branchPath = (f: Frame) => f.branches.map(branch => branch.label).join(' › ')
+
+  function startStep(f: Frame, node: FlowNode, via: string[]): RunStep {
     if (++count > maxSteps) {
       throw new FlowError(`Stopped after ${maxSteps} steps. A loop may never end: add a condition or loop limit, or raise the step limit in the flow settings.`)
     }
+    const path = branchPath(f)
     const step: RunStep = {
       id: String(steps.length),
       nodeId: node.id,
@@ -313,18 +515,19 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
       status: 'running',
       startedAt: now(),
       ...(via.length && { via }),
-      ...(f.path && { branch: f.path })
+      ...(path && { branch: path })
     }
     steps.push(step)
     emit({ type: 'step', step: { ...step } })
     return step
   }
 
-  /** Marks a step finished (unless it already is) and reports the main path's state. */
+  /** Marks a step finished (unless it already is) and, off the split paths, reports the run's state. */
   function complete(f: Frame, step: RunStep, patch: Partial<RunStep> = {}) {
     if (step.status !== 'running' && !patch.status) return
     emit({ type: 'update', stepId: step.id, patch: { status: 'done', finishedAt: now(), ...patch } })
-    if (!f.path) emit({ type: 'state', state: structuredClone({ vars: f.vars, nodes: f.results, transcript: f.transcript }) })
+    latest = f
+    if (!f.branches.length) emit({ type: 'state', state: structuredClone({ vars: f.vars, nodes: f.results, transcript: f.transcript }) })
   }
 
   /** Embeds texts with the knowledge node's model, reusing vectors already computed in this run. */
@@ -332,7 +535,7 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
     if (!deps.embed) throw new FlowError('Semantic search needs an embedding model, which is not available.')
     const missing = [...new Set(texts.filter(text => !vectorCache.has(`${modelKey}\u0000${text}`)))]
     if (missing.length) {
-      const vectors = await deps.embed(modelKey, missing, f.signal)
+      const vectors = await deps.embed(modelKey, missing, f.controller.signal)
       missing.forEach((text, i) => vectorCache.set(`${modelKey}\u0000${text}`, vectors[i]!))
     }
     return texts.map(text => vectorCache.get(`${modelKey}\u0000${text}`)!)
@@ -345,16 +548,16 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
     return messages
   }
 
-  async function runSegment(f: Frame, node: SegmentNode, step: RunStep): Promise<string> {
+  async function prepare(f: Frame, node: SegmentNode): Promise<PreparedSegment & { own: ChatMessage[] }> {
     const settings = resolveSettings(flow, model, node)
     const s = scope(f)
     const own = node.blocks.filter(isMessage).map(block => ({ role: block.role, content: renderTemplate(block.content, s) }))
-    const turns = normalizeMessages(own.filter(m => m.role !== 'system'))
-    const { system: recalledSystem, messages: injected, recalled, hits } = await gatherContext({
+    const turns = own.filter(m => m.role !== 'system')
+    const context = await gatherContext({
       flow,
       segment: node,
       scope: s,
-      entries: f.memory,
+      entries: entriesOf(f),
       transcript: f.transcript,
       // Searched for when a query is empty: the question this segment asks, or the latest one in the conversation.
       question: (turns.findLast(m => m.role === 'user') ?? f.transcript.findLast(m => m.role === 'user'))?.content ?? '',
@@ -362,31 +565,48 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
       chunks: chunkCache
     })
     throwIfStopped(f)
-    const system = [
-      ...settings.system.map(text => renderTemplate(text, s)),
-      ...recalledSystem,
-      ...own.filter(m => m.role === 'system').map(m => m.content)
-    ]
+    const injected = [...context.messages]
+    if (node.showInputs && f.inputs.length > 1) injected.push({ role: 'user', content: inputsMessage(f.inputs, f.inputsFrom) })
+    return {
+      node,
+      settings,
+      scope: s,
+      system: [...settings.system.map(text => renderTemplate(text, s)), ...context.system],
+      history: history(f, settings),
+      injected,
+      recalled: context.recalled,
+      hits: context.hits,
+      own
+    }
+  }
+
+  async function runSegment(f: Frame, node: SegmentNode, step: RunStep): Promise<string> {
+    const prepared = await prepare(f, node)
+    const { settings, own } = prepared
+    const turns = normalizeMessages(own.filter(m => m.role !== 'system'))
 
     let schema: Record<string, unknown> | null = null
     if (node.schema.trim()) {
       const parsed = parseSchema(node.schema)
       if (!parsed.ok) throw new FlowError(`"${label(node)}": ${parsed.error}`)
       schema = parsed.schema
-      if (node.generate) system.push(schemaInstructions(schema))
     }
-
-    let messages = normalizeMessages([
-      { role: 'system', content: system.join('\n\n') },
-      ...history(f, settings),
-      ...injected,
-      ...turns
-    ])
-    emit({ type: 'update', stepId: step.id, patch: { model: settings.model || 'Loaded model', messages, hits, recalled } })
+    let messages = assembleMessages(prepared, own, schema && node.generate ? [schemaInstructions(schema)] : [])
+    emit({ type: 'update', stepId: step.id, patch: { model: settings.model || 'Loaded model', messages, hits: prepared.hits, recalled: prepared.recalled } })
 
     let output: unknown
     let text: string
-    if (!node.generate) {
+    if (until === node.id && deps.finish) {
+      const finished = await deps.finish(prepared, f.controller.signal)
+      throwIfStopped(f)
+      text = finished.text
+      output = text
+      if (schema) {
+        const json = extractJson(text)
+        if (json.ok && !validateJson(json.value, schema).length) output = json.value
+      }
+      emit({ type: 'update', stepId: step.id, patch: { text, ...(finished.stats && { stats: finished.stats }) } })
+    } else if (!node.generate) {
       text = turns.at(-1)?.content ?? ''
       output = text
     } else {
@@ -400,24 +620,39 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
         let reply = ''
         let reasoning = ''
         if (attempt > 1) emit({ type: 'delta', stepId: step.id, reset: true })
-        const stats = await deps.generate({
+        const call = {
           model: settings.model,
           messages,
           ...(settings.temperature !== null && { temperature: settings.temperature }),
           ...(settings.maxTokens !== null && { maxTokens: settings.maxTokens }),
-          ...(schema && { jsonSchema: schema }),
-          signal: f.signal,
-          onText: (delta) => {
-            reply += delta
-            emit({ type: 'delta', stepId: step.id, text: delta })
-          },
-          onReasoning: (delta) => {
-            reasoning += delta
-            emit({ type: 'delta', stepId: step.id, reasoning: delta })
-          }
-        })
-        throwIfStopped(f)
-        emit({ type: 'update', stepId: step.id, patch: { stats, attempts: attempt, text: reply, reasoning } })
+          ...(schema && { jsonSchema: schema })
+        }
+        const key = deps.cache ? JSON.stringify(call) : ''
+        const cached = deps.cache?.get?.(key)
+        let stats: GenerateStats
+        if (cached) {
+          reply = cached.text
+          reasoning = cached.reasoning
+          stats = cached.stats
+          if (reasoning) emit({ type: 'delta', stepId: step.id, reasoning })
+          emit({ type: 'delta', stepId: step.id, text: reply })
+        } else {
+          stats = await withSlot(f.controller.signal, () => deps.generate({
+            ...call,
+            signal: f.controller.signal,
+            onText: (delta) => {
+              reply += delta
+              emit({ type: 'delta', stepId: step.id, text: delta })
+            },
+            onReasoning: (delta) => {
+              reasoning += delta
+              emit({ type: 'delta', stepId: step.id, reasoning: delta })
+            }
+          }))
+          throwIfStopped(f)
+          deps.cache?.set(key, { text: reply, reasoning, stats })
+        }
+        emit({ type: 'update', stepId: step.id, patch: { stats, attempts: attempt, text: reply, reasoning, ...(cached && { cached: true }) } })
         text = reply
         if (!schema) {
           output = reply
@@ -442,11 +677,11 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
     }
 
     record(f, node, output, text)
-    if (node.saveAs.trim()) f.vars[node.saveAs.trim()] = output
+    if (node.saveAs.trim()) setVar(f, node.saveAs.trim(), output)
     if (text.trim()) for (const id of node.memoryWrites) writeMemory(f, id, text.trim())
     if (!settings.ephemeral) {
       f.transcript.push(...turns.map(m => ({ ...m, nodeId: node.id })))
-      if (node.generate && text.trim()) f.transcript.push({ role: 'assistant', content: text.trim(), nodeId: node.id })
+      if ((node.generate || until === node.id) && text.trim()) f.transcript.push({ role: 'assistant', content: text.trim(), nodeId: node.id })
     }
     emit({
       type: 'update',
@@ -466,20 +701,53 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
     return branch?.id ?? 'else'
   }
 
-  function runLoop(f: Frame, node: LoopNode, step: RunStep): string {
+  /** Returns the handle to leave by, or the iterations of a parallel loop to start. */
+  function runLoop(f: Frame, node: LoopNode, step: RunStep): string | Frame[] {
     let state = f.loops.get(node.id)
+    const max = Math.max(1, Math.floor(node.max) || 1)
+
+    // A parallel loop's iterations have met again here.
+    if (state?.activation !== undefined) {
+      const output = f.loopOutput ?? []
+      f.loopOutput = undefined
+      f.loops.delete(node.id)
+      f.loopStack.splice(f.loopStack.lastIndexOf(node.id), 1)
+      record(f, node, output)
+      emit({ type: 'update', stepId: step.id, patch: { detail: `Done after ${plural(output.length, 'iteration')}, at the same time`, output } })
+      return 'done'
+    }
+
+    if (!state && node.parallel && node.mode !== 'while') {
+      const items = node.mode === 'forEach' ? listOf(evaluate(node.items, scope(f))) : Array.from({ length: Math.max(0, Math.floor(node.count)) }, (_, i) => i)
+      const total = Math.min(items.length, max)
+      record(f, node, items.slice(0, total))
+      if (!total) {
+        emit({ type: 'update', stepId: step.id, patch: { detail: 'Nothing to repeat', output: [] } })
+        f.last = []
+        return 'done'
+      }
+      complete(f, step, {
+        output: f.last,
+        detail: `${plural(total, 'iteration')} at the same time${items.length > total ? ` (limited to ${max})` : ''}`,
+        handle: 'body'
+      })
+      const activation = tick()
+      return Array.from({ length: total }, (_, index) => {
+        const child = fork(f, index, { name: String(index), index, item: items[index] ?? null, total, label: `Item ${index + 1}` }, activation)
+        child.loops.set(node.id, { index, items: node.mode === 'forEach' ? items : undefined, activation, total })
+        child.loopStack.push(node.id)
+        return child
+      })
+    }
+
     if (state) {
       state.index++
     } else {
       state = { index: 0 }
-      if (node.mode === 'forEach') {
-        const items = evaluate(node.items, scope(f))
-        state.items = Array.isArray(items) ? items : items == null ? [] : [items]
-      }
+      if (node.mode === 'forEach') state.items = listOf(evaluate(node.items, scope(f)))
       f.loops.set(node.id, state)
       f.loopStack.push(node.id)
     }
-    const max = Math.max(1, Math.floor(node.max) || 1)
     let more: boolean
     if (node.mode === 'count') more = state.index < Math.floor(node.count)
     else if (node.mode === 'forEach') more = state.index < state.items!.length
@@ -508,7 +776,7 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
       const name = assignment.name.trim()
       if (!name) continue
       const value = evaluate(assignment.expression, scope(f))
-      f.vars[name] = value
+      setVar(f, name, value)
       assigned[name] = value
     }
     record(f, node, assigned)
@@ -523,197 +791,301 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
     emit({ type: 'update', stepId: step.id, patch: { detail: 'Waiting for an answer…' } })
     const question = asking.then(() => {
       throwIfStopped(f)
-      return ask({ nodeId: node.id, title: label(node), prompt, signal: f.signal })
+      return ask({ nodeId: node.id, title: label(node), prompt, signal: f.controller.signal })
     })
     asking = question.catch(() => {})
     const answer = await question
     throwIfStopped(f)
     if (answer === null) throw new StoppedError('Declined')
     record(f, node, answer)
-    if (node.saveAs.trim()) f.vars[node.saveAs.trim()] = answer
+    if (node.saveAs.trim()) setVar(f, node.saveAs.trim(), answer)
     if (node.addToConversation && answer.trim()) f.transcript.push({ role: 'user', content: answer.trim(), nodeId: node.id })
     emit({ type: 'update', stepId: step.id, patch: { output: answer, detail: undefined } })
     return 'out'
   }
 
-  function runEnd(f: Frame, node: EndNode, step: RunStep): void {
-    if (f.path) throw new FlowError(`"${label(node)}" was reached inside a branch of a Parallel node. Branches can't end the run: lead them to a Join.`)
+  function runEnd(f: Frame, node: EndNode, step: RunStep) {
     const output = renderValue(node.output.trim() || '{{last}}', scope(f))
     record(f, node, output)
     emit({ type: 'update', stepId: step.id, patch: { output } })
   }
 
-  /** A copy of `parent` for one branch of a Parallel node. */
-  function forkFrame(parent: Frame, branch: BranchInfo, name: string, joinId: string | null, branchSignal: AbortSignal): Frame {
-    return {
+  // ── Splitting and merging paths ──────────────────────────────────────
+
+  /** A copy of `parent` for one branch of a split. All branches of one split share its stamp. */
+  function fork(parent: Frame, index: number, branch: BranchInfo, splitStamp: number): Frame {
+    const child: Frame = {
       transcript: [...parent.transcript],
       vars: { ...parent.vars },
+      varStamps: { ...parent.varStamps },
       results: { ...parent.results },
+      resultStamps: { ...parent.resultStamps },
+      visitStamps: { ...parent.visitStamps },
       memory: new Map([...parent.memory].map(([id, entries]) => [id, [...entries]])),
-      written: new Map(),
       loops: new Map([...parent.loops].map(([id, state]) => [id, { ...state }])),
       loopStack: [...parent.loopStack],
       last: parent.last,
       lastError: parent.lastError,
-      branch,
-      path: parent.path ? `${parent.path} › ${name}` : name,
-      joinId,
-      signal: branchSignal
+      inputs: parent.inputs,
+      inputsFrom: parent.inputsFrom,
+      branches: [...parent.branches, branch],
+      lineage: [...parent.lineage, index],
+      forkStamps: [...parent.forkStamps, splitStamp],
+      at: parent.at,
+      from: parent.from,
+      waiting: false,
+      arrivedBy: [],
+      controller: controllerFor()
     }
+    live.add(child)
+    return child
   }
 
   /**
-   * Merges finished branches into the frame they were forked from, in branch
-   * order: later branches win where two set the same variable.
+   * One frame from the paths that met at a node, in their fixed order. Where
+   * two paths changed the same variable, the later path wins. Visits add up,
+   * memory entries are kept from every path, and the conversation carries on
+   * from before they split, with each path's messages after it if `keepMessages`.
    */
-  function mergeBranches(f: Frame, base: Pick<Frame, 'vars' | 'results'> & { length: number }, branches: Frame[], keepConversation: boolean) {
-    for (const child of branches) {
-      for (const [name, value] of Object.entries(child.vars)) {
-        if (value !== base.vars[name]) f.vars[name] = value
-      }
-      for (const [key, result] of Object.entries(child.results)) {
-        const before = base.results[key]
-        if (result === before) continue
-        const added = result.visits - (before?.visits ?? 0)
-        f.results[key] = { ...result, visits: (f.results[key]?.visits ?? 0) + added }
-      }
-      for (const [id, entries] of child.written) for (const entry of entries) writeMemory(f, id, entry)
-      if (keepConversation) f.transcript.push(...child.transcript.slice(base.length))
+  function mergeFrames(frames: Frame[], keepMessages: boolean): Frame {
+    if (frames.length === 1) {
+      const only = frames[0]!
+      only.waiting = false
+      only.inputs = [only.last]
+      only.inputsFrom = [only.from]
+      return only
     }
-  }
+    const first = frames[0]!
+    // Where the paths split: the first split they didn't all take the same branch of.
+    let depth = 0
+    while (first.lineage[depth] !== undefined && frames.every(f => f.lineage[depth] === first.lineage[depth] && f.forkStamps[depth] === first.forkStamps[depth])) depth++
+    const splits = frames.map(f => f.forkStamps[depth]).filter((stamp): stamp is number => stamp !== undefined)
+    const split = splits.length ? Math.min(...splits) : 0
 
-  /**
-   * Runs a Parallel node's branches, at most `concurrency` at a time, then its
-   * Join. Returns the Join and the handle to leave it by, or `null` if the
-   * branches never meet (the walk ends after them).
-   */
-  async function runParallel(f: Frame, node: ParallelNode, step: RunStep): Promise<[JoinNode, string] | null> {
-    const join = joinOf(flow, node) ?? null
-    const wait = join?.wait ?? 'all'
-    let branches: { label: string, name: string, item: unknown, edge: FlowEdge | undefined }[]
-    if (node.mode === 'map') {
-      const value = evaluate(node.items, scope(f))
-      const items = Array.isArray(value) ? value : value == null ? [] : [value]
-      const edge = nextEdge(flow, node.id, 'each')
-      branches = items.map((item, i) => ({ label: `Item ${i + 1}`, name: String(i), item, edge }))
-    } else {
-      const names = branchNames(node)
-      branches = node.branches.map((branch, i) => ({ label: branchLabel(branch, i), name: names[i]!, item: null, edge: nextEdge(flow, node.id, branch.id) }))
-    }
-    const limit = Math.max(1, Math.floor(node.concurrency) || 1)
-    record(f, node, node.mode === 'map' ? branches.map(b => b.item) : branches.map(b => b.name))
-    complete(f, step, {
-      output: f.last,
-      detail: `${plural(branches.length, 'branch', 'branches')}${branches.length > limit ? `, ${limit} at a time` : ''}`
-    })
-
-    const base = { vars: { ...f.vars }, results: { ...f.results }, length: f.transcript.length }
-    const controller = new AbortController()
-    const cancel = () => controller.abort()
-    f.signal.addEventListener('abort', cancel)
-    const finished: (Frame | undefined)[] = []
-    const arrivals: string[] = []
-    const race = { winner: null as number | null, failure: null as { index: number, error: unknown } | null }
-    let next = 0
-
-    const worker = async () => {
-      while (next < branches.length && !controller.signal.aborted) {
-        const index = next++
-        const branch = branches[index]!
-        const child = forkFrame(f, { name: branch.name, index, item: branch.item, total: branches.length }, branch.label, join?.id ?? null, controller.signal)
-        try {
-          const target = findNode(flow, branch.edge?.target)
-          const arrival = target ? await walk(child, target, [branch.edge!.id]) : null
-          if (arrival) arrivals.push(arrival)
-          finished[index] = child
-          if (wait === 'first' && race.winner === null) {
-            race.winner = index
-            controller.abort()
-          }
-        } catch (error) {
-          // Branches cancelled because another failed, won the race or the run stopped are not failures.
-          if (!controller.signal.aborted) {
-            race.failure = { index, error }
-            controller.abort()
-          }
+    const vars = { ...first.vars }
+    const varStamps = { ...first.varStamps }
+    for (const f of frames) {
+      for (const [name, stamp] of Object.entries(f.varStamps)) {
+        if (stamp > split) {
+          vars[name] = f.vars[name]
+          varStamps[name] = stamp
         }
       }
     }
-    try {
-      await Promise.all(Array.from({ length: Math.min(limit, branches.length) }, worker))
-    } finally {
-      f.signal.removeEventListener('abort', cancel)
-    }
-    throwIfStopped(f)
-    const { winner, failure } = race
-    // Declining a question stops the whole run.
-    if (failure?.error instanceof StoppedError) throw failure.error
-    const failMessage = failure ? `${branches[failure.index]!.label}: ${(failure.error as Error).message}` : null
 
-    if (!join) {
-      if (failMessage) throw new FlowError(failMessage)
-      mergeBranches(f, base, finished.filter(child => !!child), false)
-      f.last = node.mode === 'map' ? finished.map(child => child?.last ?? null) : Object.fromEntries(branches.map((b, i) => [b.name, finished[i]?.last ?? null]))
-      return null
-    }
-
-    const joinStep = startStep(f, join, arrivals)
-    if (failMessage) {
-      if (!nextEdge(flow, join.id, 'error')) {
-        complete(f, joinStep, { status: 'error', error: failMessage })
-        throw new FlowError(failMessage)
+    const results: Record<string, NodeResult> = {}
+    const resultStamps: Record<string, number> = {}
+    const visitStamps: Record<string, number[]> = {}
+    for (const key of new Set(frames.flatMap(f => Object.keys(f.results)))) {
+      const visits = [...new Set(frames.flatMap(f => f.visitStamps[key] ?? []))].sort((a, b) => a - b)
+      let chosen = first.results[key]
+      let stamp = first.resultStamps[key] ?? 0
+      for (const f of frames) {
+        if (f.results[key] && (f.resultStamps[key] ?? 0) > split) {
+          chosen = f.results[key]
+          stamp = f.resultStamps[key]!
+        }
       }
-      f.lastError = failMessage
-      f.results[join.key] = { output: null, text: '', visits: (f.results[join.key]?.visits ?? 0) + 1, error: failMessage }
-      f.last = null
-      complete(f, joinStep, { status: 'error', error: failMessage, detail: 'Continued on the “If a branch fails” path', handle: 'error' })
-      return [join, 'error']
+      chosen ??= frames.find(f => f.results[key])!.results[key]!
+      results[key] = { ...chosen, visits: visits.length || chosen.visits }
+      resultStamps[key] = stamp
+      visitStamps[key] = visits
     }
 
-    let output: unknown
-    let detail: string
-    if (wait === 'first') {
-      const first = winner === null ? undefined : finished[winner]
-      mergeBranches(f, base, first ? [first] : [], join.keepConversation)
-      output = first?.last ?? null
-      detail = winner === null ? 'No branches to wait for' : `“${branches[winner]!.label}” finished first`
-    } else {
-      const done = finished.filter((child): child is Frame => !!child)
-      mergeBranches(f, base, done, join.keepConversation)
-      output = node.mode === 'map'
-        ? finished.map(child => child?.last ?? null)
-        : Object.fromEntries(branches.map((b, i) => [b.name, finished[i]?.last ?? null]))
-      detail = `Joined ${plural(done.length, 'branch', 'branches')}`
+    const memory = new Map<string, Entry[]>()
+    for (const [id, entries] of first.memory) {
+      memory.set(id, [...entries.filter(entry => entry.stamp <= split), ...frames.flatMap(f => (f.memory.get(id) ?? []).filter(entry => entry.stamp > split))])
     }
-    record(f, join, output)
-    complete(f, joinStep, { output, detail, handle: 'out' })
-    return [join, 'out']
+
+    // The conversation they all share (the same message objects), then each path's own.
+    let shared = 0
+    while (shared < first.transcript.length && frames.every(f => f.transcript[shared] === first.transcript[shared])) shared++
+    const transcript = [...first.transcript.slice(0, shared), ...keepMessages ? frames.flatMap(f => f.transcript.slice(shared)) : []]
+
+    const inputs = frames.map(f => f.last)
+    return {
+      transcript,
+      vars,
+      varStamps,
+      results,
+      resultStamps,
+      visitStamps,
+      memory,
+      loops: new Map([...first.loops].map(([id, state]) => [id, { ...state }])),
+      loopStack: [...first.loopStack],
+      last: inputs,
+      lastError: frames.map(f => f.lastError).findLast(error => error !== null) ?? null,
+      inputs,
+      inputsFrom: frames.map(f => f.from),
+      branches: first.branches.slice(0, depth),
+      lineage: [...first.lineage],
+      forkStamps: [...first.forkStamps],
+      at: first.at,
+      from: first.from,
+      waiting: false,
+      arrivedBy: frames.flatMap(f => f.arrivedBy),
+      controller: controllerFor()
+    }
   }
 
-  /** A Join reached without going through its Parallel node passes the run straight on. */
-  function runJoin(f: Frame, node: JoinNode, step: RunStep): string {
-    record(f, node, f.last)
-    emit({ type: 'update', stepId: step.id, patch: { output: f.last, detail: 'Nothing to join: the run didn’t come through a Parallel node' } })
-    return 'out'
+  /** Whether another path could still arrive at the node `group` waits at. */
+  function blocked(group: { node: StepNode, frames: Frame[] }): boolean {
+    const id = group.node.id
+    for (const f of live) {
+      if (group.frames.includes(f) || (f.waiting && f.at === id)) continue
+      if (canReach(f.at, id)) return true
+    }
+    return false
+  }
+
+  /** Stops the paths still on their way to `node`. */
+  function cancelArrivals(node: StepNode, keep: Frame) {
+    for (const f of [...live]) {
+      if (f === keep || !(canReach(f.at, node.id) || (f.waiting && f.at === node.id))) continue
+      f.controller.abort()
+      if (f.waiting) {
+        live.delete(f)
+        for (const [key, group] of groups) {
+          group.frames = group.frames.filter(other => other !== f)
+          if (!group.frames.length) groups.delete(key)
+        }
+      }
+    }
+  }
+
+  function fire(key: string) {
+    const group = groups.get(key)!
+    groups.delete(key)
+    const frames = group.frames.sort(byLineage)
+    for (const f of frames) live.delete(f)
+    const node = group.node
+    let loopOutput: unknown[] | undefined
+    if (node.kind === 'loop' && key.includes('#')) {
+      const state = frames[0]!.loops.get(node.id)!
+      loopOutput = Array.from({ length: state.total ?? frames.length }, () => null)
+      for (const f of frames) loopOutput[f.loops.get(node.id)!.index] = f.last
+    }
+    const merged = mergeFrames(frames, node.merge.keepMessages)
+    if (loopOutput) merged.loopOutput = loopOutput
+    live.add(merged)
+    if (node.merge.wait === 'first') cancelArrivals(node, merged)
+    launch(merged, node, frames.flatMap(f => f.arrivedBy), true)
+  }
+
+  /** A path reaches a node several paths lead into: it waits there for the others. */
+  function arrive(f: Frame, node: StepNode, via: string[]) {
+    f.waiting = true
+    f.at = node.id
+    f.arrivedBy = via
+    const activation = node.kind === 'loop' ? f.loops.get(node.id)?.activation : undefined
+    const key = activation === undefined ? node.id : `${node.id}#${activation}`
+    const group = groups.get(key)
+    if (group) group.frames.push(f)
+    else groups.set(key, { node, frames: [f], since: tick() })
+    if (node.merge.wait === 'first') fire(key)
+  }
+
+  /** Runs every merge that has nothing left to wait for; when nothing runs, ends the run. */
+  function settle() {
+    if (outcome) {
+      for (const group of groups.values()) group.frames.forEach(f => live.delete(f))
+      groups.clear()
+    } else {
+      for (let fired = true; fired;) {
+        fired = false
+        for (const [key, group] of groups) {
+          if (!blocked(group)) {
+            fire(key)
+            fired = true
+            break
+          }
+        }
+      }
+      // Paths waiting for each other in a cycle: the one that has waited longest goes first.
+      if (groups.size && ![...live].some(f => !f.waiting)) {
+        const [key] = [...groups].sort(([, a], [, b]) => a.since - b.since)[0]!
+        fire(key)
+      }
+    }
+    if (!live.size && !groups.size) finishRun()
+  }
+
+  /** A path ends: nothing more is connected, or it can't lead to the `until` segment. */
+  function endPath(f: Frame) {
+    live.delete(f)
+    ended.push(f)
+  }
+
+  function failed(f: Frame, error: unknown) {
+    live.delete(f)
+    if (outcome) return
+    if (error instanceof StoppedError && error.message === 'Declined' && !f.controller.signal.aborted) {
+      // Declining a question stops the whole run.
+      outcome = { kind: 'declined' }
+      all.abort()
+    } else if (!(error instanceof StoppedError) && !f.controller.signal.aborted) {
+      outcome = { kind: 'error', error }
+      all.abort()
+    }
+  }
+
+  function launch(f: Frame, node: FlowNode, via: string[], merged = false) {
+    f.at = node.id
+    travel(f, node, via, merged).then(settle, (error: unknown) => {
+      failed(f, error)
+      settle()
+    })
   }
 
   /**
-   * Walks from `start` until the frame's Join (returning the edge it arrived
-   * by), an End, or an output with nothing connected.
+   * Sends a path on along `edges`: down the only one, or split into a copy per
+   * edge. Returns where to go next, or `null` if the path ended or split.
    */
-  async function walk(f: Frame, start: FlowNode, via: string[] = []): Promise<string | null> {
+  function dispatch(f: Frame, from: FlowNode, edges: FlowEdge[]): { node: FlowNode, via: string[] } | null {
+    const targets = edges.flatMap((edge) => {
+      const target = findNode(flow, edge.target)
+      return target && leadsOn(target.id) ? [{ edge, target }] : []
+    })
+    f.from = label(from)
+    f.inputs = [f.last]
+    f.inputsFrom = [f.from]
+    if (!targets.length) {
+      endPath(f)
+      return null
+    }
+    if (targets.length === 1) return { node: targets[0]!.target, via: [targets[0]!.edge.id] }
+    const splitStamp = tick()
+    const children = targets.map(({ target }, index) =>
+      fork(f, index, { name: target.key, index, item: null, total: targets.length, label: label(target) }, splitStamp))
+    live.delete(f)
+    children.forEach((child, i) => launch(child, targets[i]!.target, [targets[i]!.edge.id]))
+    return null
+  }
+
+  /**
+   * Walks a path from `start` until it ends, splits, or waits where paths meet.
+   * `merged`: the path is the result of a merge at `start`, so runs it.
+   */
+  async function travel(f: Frame, start: FlowNode, via: string[], merged: boolean): Promise<void> {
     let current: FlowNode | undefined = start
     let arrivedBy = via
+    let skipMerge = merged
     let step: RunStep | undefined
     try {
       while (current) {
-        if (current.id === f.joinId) return arrivedBy[0] ?? null
         throwIfStopped(f)
         const node: FlowNode = current
+        if (!skipMerge && hasFlowInput(node) && merging.has(node.id)) {
+          arrive(f, node, arrivedBy)
+          return
+        }
+        skipMerge = false
+        f.at = node.id
         step = startStep(f, node, arrivedBy)
+        if (arrivedBy.length > 1) emit({ type: 'update', stepId: step.id, patch: { detail: `${arrivedBy.length} paths met here` } })
 
-        let from: FlowNode = node
-        let handle: string | null
+        let handle: string | null = null
+        let iterations: Frame[] | null = null
         try {
           switch (node.kind) {
             case 'start':
@@ -726,78 +1098,105 @@ export async function runFlow({ flow, model, input, signal }: RunInput, deps: Ru
             case 'condition':
               handle = runCondition(f, node, step)
               break
-            case 'loop':
-              handle = runLoop(f, node, step)
+            case 'loop': {
+              const result = runLoop(f, node, step)
+              if (Array.isArray(result)) iterations = result
+              else handle = result
               break
+            }
             case 'set':
               handle = runSet(f, node, step)
               break
             case 'ask':
               handle = await runAsk(f, node, step)
               break
-            case 'parallel': {
-              const joined = await runParallel(f, node, step)
-              if (!joined) return null
-              from = joined[0]
-              handle = joined[1]
-              break
-            }
-            case 'join':
-              handle = runJoin(f, node, step)
-              break
             case 'end':
               runEnd(f, node, step)
-              handle = null
               break
             default:
               throw new FlowError(`"${label(node)}" is not a step and can't be run.`)
           }
         } catch (error) {
           // A segment with an "On error" path hands the error to it instead of failing the run.
-          if (node.kind !== 'segment' || error instanceof StoppedError || f.signal.aborted || !nextEdge(flow, node.id, 'error')) throw error
-          f.lastError = (error as Error).message
-          f.results[node.key] = { output: null, text: '', visits: (f.results[node.key]?.visits ?? 0) + 1, error: f.lastError }
+          if (node.kind !== 'segment' || error instanceof StoppedError || f.controller.signal.aborted || !nextEdges(flow, node.id, 'error').length) throw error
+          recordError(f, node, (error as Error).message)
           handle = 'error'
-          emit({ type: 'update', stepId: step.id, patch: { status: 'error', error: f.lastError, detail: 'Continued on the error path' } })
+          emit({ type: 'update', stepId: step.id, patch: { status: 'error', error: f.lastError ?? undefined, detail: 'Continued on the error path' } })
         }
 
-        // A Parallel step finished when its branches started; the Join has a step of its own.
-        if (node.kind !== 'parallel') complete(f, step, { status: step.status === 'running' ? 'done' : step.status, handle: handle ?? undefined })
-        const edge: FlowEdge | undefined = handle ? nextEdge(flow, from.id, handle) : undefined
-        current = edge ? findNode(flow, edge.target) : undefined
-        arrivedBy = edge ? [edge.id] : []
+        if (iterations) {
+          // The loop's step finished when its iterations started.
+          live.delete(f)
+          for (const child of iterations) {
+            const next = dispatch(child, node, nextEdges(flow, node.id, 'body'))
+            if (next) launch(child, next.node, next.via)
+          }
+          return
+        }
+        complete(f, step, { status: step.status === 'running' ? 'done' : step.status, handle: handle ?? undefined })
+        if (node.kind === 'end' || node.id === until) {
+          // The run is over: stop the other paths.
+          live.delete(f)
+          outcome ??= { kind: 'end', frame: f }
+          all.abort()
+          return
+        }
+        const next = dispatch(f, node, handle ? nextEdges(flow, node.id, handle) : [])
+        current = next?.node
+        arrivedBy = next?.via ?? []
       }
-      return null
     } catch (error) {
       if (step?.status === 'running') {
-        const stopped = error instanceof StoppedError || f.signal.aborted
+        const stopped = error instanceof StoppedError || f.controller.signal.aborted
         emit({ type: 'update', stepId: step.id, patch: { status: stopped ? 'stopped' : 'error', finishedAt: now(), error: stopped ? undefined : (error as Error).message } })
       }
       throw error
     }
   }
 
-  const finish = (status: RunResult['status'], error?: string): RunResult => {
+  // ── The run ──────────────────────────────────────────────────────────
+
+  const finish = (status: RunResult['status'], frame: Frame, error?: string): RunResult => {
+    signal.removeEventListener('abort', stopAll)
     const persisted: Record<string, string[]> = {}
     for (const node of flow.nodes) {
       if (node.kind === 'memory' && node.memory === 'store' && node.persist) {
-        const entries = root.memory.get(node.id) ?? []
+        const entries = (frame.memory.get(node.id) ?? []).map(entry => entry.text)
         if (entries.length !== node.entries.length || entries.some((entry, i) => entry !== node.entries[i])) persisted[node.id] = entries
       }
     }
-    return { status, output: root.last, error, steps, vars: root.vars, nodes: root.results, transcript: root.transcript, memory: persisted }
+    return {
+      status,
+      output: frame.last,
+      error,
+      steps,
+      vars: frame.vars,
+      nodes: frame.results,
+      transcript: frame.transcript,
+      memory: persisted,
+      ...(until && { reached: outcome?.kind === 'end' && outcome.frame.at === until })
+    }
   }
 
   const starts = flow.nodes.filter(node => node.kind === 'start')
   if (starts.length !== 1) {
-    return finish('error', starts.length ? 'A flow can only have one Start node.' : 'Add a Start node to say where the run begins.')
+    return finish('error', root, starts.length ? 'A flow can only have one Start node.' : 'Add a Start node to say where the run begins.')
+  }
+  if (until && !leadsOn(starts[0]!.id)) {
+    return finish('error', root, 'This segment is never reached from Start.')
   }
 
-  try {
-    await walk(root, starts[0]!)
-    return finish('done')
-  } catch (error) {
-    const stopped = error instanceof StoppedError || signal.aborted
-    return finish(stopped ? 'stopped' : 'error', stopped ? undefined : (error as Error).message)
+  live.add(root)
+  launch(root, starts[0]!, [])
+  await finished
+
+  const result = outcome
+  if (result?.kind === 'error') {
+    return finish(signal.aborted ? 'stopped' : 'error', latest ?? root, signal.aborted ? undefined : (result.error as Error).message)
   }
+  if (result?.kind === 'end') return finish('done', result.frame)
+  if (result?.kind === 'declined' || signal.aborted) return finish('stopped', latest ?? root)
+  // No End: what the paths that finished produced, merged.
+  const final = ended.length ? mergeFrames(ended.sort(byLineage), true) : latest ?? root
+  return finish('done', final)
 }

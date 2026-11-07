@@ -1,9 +1,9 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { enableAutoUnmount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import FlowConditionEditor from '~/components/flow/FlowConditionEditor.vue'
-import FlowJoinEditor from '~/components/flow/FlowJoinEditor.vue'
+import FlowLoopEditor from '~/components/flow/FlowLoopEditor.vue'
 import FlowMarkedText from '~/components/flow/FlowMarkedText.vue'
 import FlowNodeFocus from '~/components/flow/FlowNodeFocus.vue'
-import FlowParallelEditor from '~/components/flow/FlowParallelEditor.vue'
 import FlowSetEditor from '~/components/flow/FlowSetEditor.vue'
 import type { FlowNode } from '~/lib/flow/types'
 import { useWorkspaceStore } from '~/stores/workspace'
@@ -15,6 +15,16 @@ function setup() {
   const session = workspace.activeSession
   const node = <K extends FlowNode['kind']>(kind: K) => workspace.addNode(session.id, kind, { x: 0, y: 0 })!
   return { workspace, session, node }
+}
+
+// Editors left mounted would re-render against the next test's fresh store.
+enableAutoUnmount(afterEach)
+
+/** Clicks a switch by its test id, which Nuxt UI puts on the switch itself. */
+async function toggle(wrapper: { find: (selector: string) => { exists: () => boolean, trigger: (event: string) => Promise<void> } }, id: string) {
+  const found = wrapper.find(`button[data-testid=${id}], [data-testid=${id}] button`)
+  if (!found.exists()) throw new Error(`No switch ${id}`)
+  await found.trigger('click')
 }
 
 describe('flow editors', () => {
@@ -50,32 +60,29 @@ describe('flow editors', () => {
     expect(workspace.findNode(session.id, set.id, 'set')!.assignments[0]).toMatchObject({ name: 'state', expression: '"review"' })
   })
 
-  it('edits a Parallel node’s branches, mode and concurrency', async () => {
+  it('shows where paths meet, with settings for waiting and the conversation', async () => {
     const { workspace, session, node } = setup()
-    const fan = node('parallel')
-    const wrapper = await mountInApp(FlowParallelEditor, { sessionId: session.id, node: fan })
-    const current = () => workspace.findNode(session.id, fan.id, 'parallel')!
+    const segment = session.flow.nodes.find(n => n.kind === 'segment')!
+    const other = node('set')
+    workspace.connect(session.id, { source: other.id, sourceHandle: 'out', target: segment.id })
+    const wrapper = await mountInApp(FlowNodeFocus, { sessionId: session.id, node: segment })
+    const current = () => workspace.findSegment(session.id, segment.id)!
 
-    await wrapper.get('[data-testid=add-parallel-branch]').trigger('click')
-    expect(current().branches.map(b => b.label)).toEqual(['Branch 1', 'Branch 2', 'Branch 3'])
-
-    await wrapper.findAll('[data-testid=parallel-branch] input')[0]!.setValue('Critic A')
-    expect(current().branches[0]!.label).toBe('Critic A')
-    expect(wrapper.text()).toContain('.critic_a')
-
-    await wrapper.get('input[data-testid=parallel-concurrency]').setValue('0')
-    expect(current().concurrency).toBe(1)
+    expect(wrapper.text()).toContain('Where paths meet')
+    await toggle(wrapper, 'merge-keep-messages')
+    expect(current().merge.keepMessages).toBe(true)
+    await toggle(wrapper, 'merge-show-inputs')
+    expect(current().showInputs).toBe(false)
   })
 
-  it('explains what a Join collects', async () => {
+  it('runs a loop’s iterations at the same time when asked', async () => {
     const { workspace, session, node } = setup()
-    const fan = node('parallel')
-    const meet = node('join')
-    workspace.connect(session.id, { source: fan.id, sourceHandle: fan.branches[0]!.id, target: meet.id })
-    const wrapper = await mountInApp(FlowJoinEditor, { sessionId: session.id, node: meet })
+    const loop = node('loop')
+    const wrapper = await mountInApp(FlowLoopEditor, { sessionId: session.id, node: loop })
 
-    expect(wrapper.text()).toContain('Joins the branches of “Parallel”')
-    expect(wrapper.text()).toContain('{{nodes.join.output.branch_1}}')
+    await toggle(wrapper, 'loop-parallel')
+
+    expect(workspace.findNode(session.id, loop.id, 'loop')!.parallel).toBe(true)
   })
 
   it('marks where memory and knowledge go into a segment, with what they hold', async () => {

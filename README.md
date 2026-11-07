@@ -19,7 +19,7 @@ Built with Nuxt 4, Nuxt UI 4, Pinia, Vue Flow and Tauri 2. See [docs/FLOWS.md](d
   - **Loops**: a number of times, for each item, or while true, with a limit.
   - **Set variables**: for state machines.
   - **Ask user**: human in the loop.
-  - **Parallel and Join**: run several paths at the same time, or one path for each item of a list, and collect their results at a Join. Each branch works on its own copy of the conversation and variables, and branches merge in branch order, so a run comes out the same whichever branch finishes first. Wait for every branch or just the first, limit how many run at once, and take a separate path if one fails.
+  - **Paths at the same time**: connect an output to as many steps as you like and they all run at once; connect several paths into a step and it waits for them, then carries on with all of them. Each path works on its own copy of the conversation and variables, and paths merge in a fixed order (their places on the canvas), so a run comes out the same whichever finishes first. Paths that went another way aren't waited for. A segment several paths lead into sees what each produced, so it can rank, compare, pick from or classify them. Loops can run every iteration at once. One flow setting limits how many replies are generated at the same time.
   - Cycles are allowed, with a step limit as a safety net.
   - A small, safe expression language (no `eval`) for conditions and placeholders.
 - **Groups** – containers whose system prompt, model, sampling, context and setup-only settings apply to every segment inside, nested groups included. Memory and knowledge placed in a group feed everything in it.
@@ -30,12 +30,12 @@ Built with Nuxt 4, Nuxt UI 4, Pinia, Vue Flow and Tauri 2. See [docs/FLOWS.md](d
   - Keyword (BM25), semantic (LM Studio embeddings, cached) or hybrid (reciprocal rank fusion) search, optionally preferring varied passages (MMR).
   - Numbered passages for citations, and a test search box.
 - **Run panel** – every step with exactly what was sent to the model, with recalled memory and knowledge highlighted where they went, the streamed reply and reasoning, retrieved passages and scores, attempts and timing. Also the conversation as it built up, the variables, and the output. The canvas highlights the running node, the path taken and the memory connections that were used.
-- **Templates** – conversation, chatbot with memory, knowledge Q&A, router, draft–critique–revise loop, several perspectives (parallel), summarise in parts (map-reduce), and structured extraction.
+- **Templates** – conversation, chatbot with memory, knowledge Q&A, router, draft–critique–revise loop, several perspectives (fan-out and fan-in), summarise in parts (a parallel loop), and structured extraction.
 - **Prompt blocks** – inside a segment, system, user and assistant messages in a rich Markdown editor. Drag to reorder, change a block's role, copy or remove it.
 - **Snippets** – trays of reusable text. Drag a snippet into any prompt and it lands as a word of its own, with a space after it so the next one can follow. Group snippets under named section headings, and switch on Arrange to reorder snippets and headings. Snippets are never sent to the model.
 - **Snippet sidebars** – two more trays at the left and right window edges, shared by every session and saved with the workspace. They slide in when the pointer reaches the edge and can be pinned open.
 - **Sessions** – one tab per conversation. Double-click or press F2 to rename, right-click to duplicate, middle-click to close. Hovering over a tab while dragging text switches to it.
-- **Streaming replies** – in a segment, Send (Ctrl/⌘ + Enter) tries it on its own, with the system prompts, memory and knowledge it gets in a run, and its placeholders filled in from the run input and the last run. The reply goes into the last assistant block: an empty one is filled in, and one with text is carried on, so Stop then Send continues the same reply. A new block is added only when the conversation ends with your message. Stop at any time and keep the partial text. Reply blocks also have Regenerate, and Continue from the caret (Ctrl/⌘ + Shift + Enter), which keeps the text before the caret and writes the rest again. Reasoning ("thinking") output is shown separately and never saved. Tokens per second are shown when it finishes.
+- **Streaming replies** – in a segment, Send (Ctrl/⌘ + Enter) runs the flow up to it, so it gets exactly what a run gives it: the conversation from the segments before it, what the paths that meet there produced, variables, memory and knowledge. Steps before it reuse their earlier replies when nothing they are sent has changed. The reply goes into the last assistant block: an empty one is filled in, and one with text is carried on, so Stop then Send continues the same reply. A new block is added only when the conversation ends with your message. Stop at any time and keep the partial text. Reply blocks also have Regenerate, and Continue from the caret (Ctrl/⌘ + Shift + Enter), which keeps the text before the caret and writes the rest again. Reasoning ("thinking") output is shown separately and never saved. Tokens per second are shown when it finishes.
 - **Encrypted workspaces** – a workspace is one file (`.aivault`, a SQLCipher database) holding every session and its memory. It always has a password, and the whole file is encrypted.
   - Every change is written into it as you make it, a fraction of a second later, each batch in one transaction. There is no Save, no "unsaved changes", and nothing to lose in a crash or power cut.
   - Only one window or program can have a workspace open at a time.
@@ -94,8 +94,9 @@ app/
 │   ├── blocks.ts      Message and snippet blocks, and what a segment's Send sends
 │   ├── flow/          The flow model and its interpreter (see docs/FLOWS.md)
 │   │   ├── types.ts        Nodes, edges, settings and defaults
-│   │   ├── graph.ts        Connection rules, nesting, inherited settings, context sources, where branches meet
-│   │   ├── engine.ts       Runs a flow step by step, branches in parallel; the model, embeddings and questions are passed in
+│   │   ├── graph.ts        Connection rules, path order, reachability, nesting, inherited settings, context sources
+│   │   ├── engine.ts       Runs a flow: paths split and merge, or only up to a segment; the model, embeddings and questions are passed in
+│   │   ├── migrate.ts      Turns v4 Parallel and Join nodes into plain wiring
 │   │   ├── expression.ts   Safe expression language (template.ts fills in {{placeholders}})
 │   │   ├── json-schema.ts  Structured-output validation (CSP-safe) and JSON extraction
 │   │   ├── retrieval.ts    Chunking, BM25, embedding similarity, rank fusion, MMR
@@ -141,7 +142,7 @@ A workspace is a SQLCipher 4 database (`.aivault`). The whole file is encrypted,
 Sessions are exported as JSON:
 
 ```json
-{ "format": "ai-editor", "version": 4, "sessions": [{ "id": "…", "title": "…", "model": "…", "flow": { "settings": {}, "nodes": [], "edges": [] } }], "sidebars": { "left": [], "right": [] } }
+{ "format": "ai-editor", "version": 5, "sessions": [{ "id": "…", "title": "…", "model": "…", "flow": { "settings": {}, "nodes": [], "edges": [] } }], "sidebars": { "left": [], "right": [] } }
 ```
 
 or encrypted (`.aienc`): an `AIEDITOR` header recording the format version and PBKDF2 iteration count, followed by a random salt, IV and the AES-256-GCM ciphertext of that JSON. The header is authenticated, so tampering is detected. Keys are derived with PBKDF2-SHA256 at 600,000 iterations (OWASP 2023).

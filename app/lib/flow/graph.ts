@@ -1,7 +1,7 @@
 /**
  * Graph rules and queries: which handles a node has, which connections are
- * allowed, group nesting, inherited settings, context sources, copying and
- * repairing flows.
+ * allowed, where paths lead, group nesting, inherited settings, context
+ * sources, copying and repairing flows.
  */
 import { copyBlocks, createId } from '../blocks'
 import {
@@ -13,11 +13,10 @@ import {
   type FlowEdge,
   type FlowNode,
   type GroupNode,
-  type JoinNode,
   type NodeKind,
-  type ParallelNode,
   type Position,
-  type SegmentNode
+  type SegmentNode,
+  type StepNode
 } from './types'
 
 export const FLOW_INPUT = 'in'
@@ -32,9 +31,9 @@ export interface OutputHandle {
 }
 
 /** Kinds that are steps of a run (have a flow input). */
-const FLOW_STEP_KINDS: ReadonlySet<NodeKind> = new Set(['segment', 'condition', 'loop', 'set', 'ask', 'parallel', 'join', 'end'])
+const FLOW_STEP_KINDS: ReadonlySet<NodeKind> = new Set(['segment', 'condition', 'loop', 'set', 'ask', 'end'])
 
-export const hasFlowInput = (node: FlowNode): boolean => FLOW_STEP_KINDS.has(node.kind)
+export const hasFlowInput = (node: FlowNode): node is StepNode => FLOW_STEP_KINDS.has(node.kind)
 export const acceptsContext = (node: FlowNode): boolean => node.kind === 'segment' || node.kind === 'group'
 export const isContextEdge = (edge: Pick<FlowEdge, 'sourceHandle'>): boolean => edge.sourceHandle === CONTEXT_HANDLE
 
@@ -53,84 +52,13 @@ export function outputHandles(node: FlowNode): OutputHandle[] {
         { id: 'else', label: 'Else' }
       ]
     case 'loop':
-      return [{ id: 'body', label: 'Each time' }, { id: 'done', label: 'Done' }]
-    case 'parallel':
-      return node.mode === 'map'
-        ? [{ id: 'each', label: 'Each item' }]
-        : node.branches.map((branch, i) => ({ id: branch.id, label: branchLabel(branch, i) }))
-    case 'join':
-      return [{ id: 'out', label: '' }, { id: 'error', label: 'If a branch fails' }]
+      return [{ id: 'body', label: node.parallel ? 'Each, at once' : 'Each time' }, { id: 'done', label: 'Done' }]
     case 'memory':
     case 'knowledge':
       return [{ id: CONTEXT_HANDLE, label: '' }]
     default:
       return []
   }
-}
-
-export const branchLabel = (branch: { label: string }, index: number): string => branch.label.trim() || `Branch ${index + 1}`
-
-/** Names of a Parallel node's branches as keys of the Join's output: "Critic A" → "critic_a". Unique. */
-export function branchNames(node: ParallelNode): string[] {
-  const names: string[] = []
-  node.branches.forEach((branch, i) => names.push(uniqueKey(branch.label.trim() ? keyFromTitle(branch.label) : `branch${i + 1}`, names)))
-  return names
-}
-
-export interface BranchPaths {
-  /** Join nodes the branches lead to (outside any nested Parallel). */
-  joins: JoinNode[]
-  /** End nodes a branch can reach before a Join. */
-  ends: FlowNode[]
-}
-
-/** Nesting deeper than this is treated as a mistake (a branch leading back into its own Parallel). */
-const MAX_PARALLEL_DEPTH = 16
-
-/**
- * Where a Parallel node's branches lead: the Join(s) they meet at, skipping the
- * joins of nested Parallel nodes, and any End reached on the way.
- */
-export function branchPaths(flow: Flow, parallel: ParallelNode): BranchPaths {
-  const joins = new Set<JoinNode>()
-  const ends = new Set<FlowNode>()
-  const seen = new Set<string>()
-  const queue: [string, number][] = outputHandles(parallel)
-    .map(handle => nextEdge(flow, parallel.id, handle.id))
-    .filter((edge): edge is FlowEdge => !!edge)
-    .map(edge => [edge.target, 0])
-  while (queue.length) {
-    const [id, depth] = queue.pop()!
-    const state = `${id}\u0000${depth}`
-    const node = findNode(flow, id)
-    if (!node || seen.has(state)) continue
-    seen.add(state)
-    let next = depth
-    if (node.kind === 'join') {
-      if (depth === 0) {
-        joins.add(node)
-        continue
-      }
-      next = depth - 1
-    } else if (node.kind === 'end') {
-      if (depth === 0) ends.add(node)
-      continue
-    } else if (node.kind === 'parallel') {
-      if (node.id === parallel.id || depth >= MAX_PARALLEL_DEPTH) continue
-      next = depth + 1
-    }
-    for (const handle of outputHandles(node)) {
-      const edge = nextEdge(flow, node.id, handle.id)
-      if (edge) queue.push([edge.target, next])
-    }
-  }
-  return { joins: [...joins], ends: [...ends] }
-}
-
-/** The Join a Parallel node's branches meet at, if there is exactly one. */
-export function joinOf(flow: Flow, parallel: ParallelNode): JoinNode | undefined {
-  const { joins } = branchPaths(flow, parallel)
-  return joins.length === 1 ? joins[0] : undefined
 }
 
 export const findNode = (flow: Flow, id: string | null | undefined): FlowNode | undefined =>
@@ -157,21 +85,63 @@ export function canConnect(flow: Flow, connection: Connection): boolean {
   return true
 }
 
+const sameEdge = (edge: FlowEdge, connection: Connection) =>
+  edge.source === connection.source && edge.sourceHandle === connection.sourceHandle && edge.target === connection.target
+
 /**
- * The edges after making a connection. A flow output leads to one place, so a
- * new connection from it replaces the old one. Returns `null` if not allowed.
+ * The edges after making a connection. An output can lead to several places:
+ * they run at the same time. Returns `null` if not allowed, or already there.
  */
 export function connectEdges(flow: Flow, connection: Connection): FlowEdge[] | null {
-  if (!canConnect(flow, connection)) return null
-  const edges = isContextEdge(connection)
-    ? flow.edges
-    : flow.edges.filter(edge => !(edge.source === connection.source && edge.sourceHandle === connection.sourceHandle))
-  return [...edges, createEdge(connection.source, connection.sourceHandle, connection.target)]
+  if (!canConnect(flow, connection) || flow.edges.some(edge => sameEdge(edge, connection))) return null
+  return [...flow.edges, createEdge(connection.source, connection.sourceHandle, connection.target)]
 }
 
-/** The flow edge leaving `nodeId` through `handle`. */
-export const nextEdge = (flow: Flow, nodeId: string, handle: string): FlowEdge | undefined =>
-  flow.edges.find(edge => edge.source === nodeId && edge.sourceHandle === handle && !isContextEdge(edge))
+/**
+ * The flow edges leaving `nodeId` through `handle`, in the order their paths
+ * run and merge: by where their targets are on the canvas, top to bottom, then
+ * left to right.
+ */
+export function nextEdges(flow: Flow, nodeId: string, handle: string): FlowEdge[] {
+  const edges = flow.edges.filter(edge => edge.source === nodeId && edge.sourceHandle === handle && !isContextEdge(edge))
+  if (edges.length < 2) return edges
+  const place = (edge: FlowEdge) => {
+    const target = findNode(flow, edge.target)
+    return target ? absolutePosition(flow, target) : { x: 0, y: 0 }
+  }
+  return edges
+    .map(edge => ({ edge, at: place(edge) }))
+    .sort((a, b) => a.at.y - b.at.y || a.at.x - b.at.x)
+    .map(({ edge }) => edge)
+}
+
+/** The first flow edge leaving `nodeId` through `handle`. */
+export const nextEdge = (flow: Flow, nodeId: string, handle: string): FlowEdge | undefined => nextEdges(flow, nodeId, handle)[0]
+
+/** Flow edges arriving at `nodeId`. */
+export const incomingEdges = (flow: Flow, nodeId: string): FlowEdge[] =>
+  flow.edges.filter(edge => edge.target === nodeId && !isContextEdge(edge))
+
+/** For every node, the nodes reachable from it along flow edges (itself only through a cycle). */
+export function reachability(flow: Flow): Map<string, Set<string>> {
+  const next = new Map<string, string[]>()
+  for (const edge of flow.edges) {
+    if (!isContextEdge(edge)) next.set(edge.source, [...next.get(edge.source) ?? [], edge.target])
+  }
+  const reach = new Map<string, Set<string>>()
+  for (const node of flow.nodes) {
+    const seen = new Set<string>()
+    const queue = [...next.get(node.id) ?? []]
+    while (queue.length) {
+      const id = queue.pop()!
+      if (seen.has(id)) continue
+      seen.add(id)
+      queue.push(...next.get(id) ?? [])
+    }
+    reach.set(node.id, seen)
+  }
+  return reach
+}
 
 /** Groups around a node, innermost first. */
 export function ancestors(flow: Flow, node: FlowNode): GroupNode[] {
@@ -309,18 +279,12 @@ export function cloneFlow(flow: Flow): Flow {
   return { settings: { ...flow.settings }, nodes, edges }
 }
 
-/** Drops edges that no longer fit the nodes (removed nodes, condition or parallel branches, wrong kinds). */
+/** Drops edges that no longer fit the nodes (removed nodes or condition cases, wrong kinds) and duplicates. */
 export function pruneEdges(flow: Flow): FlowEdge[] {
-  const used = new Set<string>()
   const kept: FlowEdge[] = []
   for (const edge of flow.edges) {
     const scratch = { ...flow, edges: kept }
-    if (!canConnect(scratch, edge)) continue
-    if (!isContextEdge(edge)) {
-      const slot = `${edge.source}\u0000${edge.sourceHandle}`
-      if (used.has(slot)) continue
-      used.add(slot)
-    }
+    if (!canConnect(scratch, edge) || kept.some(other => sameEdge(other, edge))) continue
     kept.push(edge)
   }
   return kept

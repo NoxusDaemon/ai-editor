@@ -48,6 +48,15 @@
         />
       </UFormField>
 
+      <USwitch
+        v-if="node.mode !== 'while'"
+        :model-value="node.parallel"
+        label="Run every iteration at the same time"
+        description="Each iteration gets its own copy of the run. Connect the end of “Each, at once” back here: the loop waits for every iteration, then goes down “Done” with their results as its output (a list, in order)."
+        data-testid="loop-parallel"
+        @update:model-value="parallel => update({ parallel })"
+      />
+
       <UFormField
         label="At most"
         help="A safety limit, whatever the mode."

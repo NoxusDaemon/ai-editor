@@ -1,6 +1,6 @@
 # Flows
 
-Each session is a **flow**: a graph that decides how the conversation with the model is built and in what order things happen. A run starts at **Start** and moves one node at a time, like a state machine. Each node does its work, then leaves by one of its outputs, and the edge on that output decides what runs next. The run ends at an **End** node, at an output with nothing connected, or when you stop it. A **Parallel** node splits the run into branches that run at the same time and meet again at a **Join**.
+Each session is a **flow**: a graph that decides how the conversation with the model is built and in what order things happen. A run starts at **Start** and moves one node at a time, like a state machine. Each node does its work, then leaves by one of its outputs, and the edge on that output decides what runs next. The run ends at an **End** node, when every path has reached an output with nothing connected, or when you stop it. An output with several connections runs all of them at the same time, and a step several connections lead into waits for every path that can still get there, then carries on with all of them (see [Paths at the same time](#paths-at-the-same-time)).
 
 Click a node on the canvas to zoom into it and edit it at full size. A segment opens as the classic editor: system, user and assistant blocks, snippet trays, and Send. Press Escape or **← Flow** to zoom back out. Clicking a group zooms the canvas to fit that group; its ⚙ button opens the group's settings.
 
@@ -11,18 +11,16 @@ Click a node on the canvas to zoom into it and edit it at full size. A segment o
 | **Start** | Where a run begins. Holds the run's input (`{{input}}`) and the flow-wide settings. | next |
 | **Segment** | Sends messages to the model and records its reply. | next, *On error* |
 | **Condition** | Takes the first case whose expression is true. | one per case, *Else* |
-| **Loop** | Repeats a path a number of times, once per item in a list, or while an expression is true (with a safety limit). Connect the end of the path back to the loop. | *Each time*, *Done* |
+| **Loop** | Repeats a path a number of times, once per item in a list, or while an expression is true (with a safety limit). Connect the end of the path back to the loop. Count and for-each loops can run every iteration at the same time. | *Each time* (*Each, at once*), *Done* |
 | **Set variables** | Sets `vars.<name>` from expressions, e.g. a state machine's state, counters, or lists you build up. | next |
 | **Ask user** | Pauses and asks whoever is running the flow (human in the loop). Declining stops the run. | next |
-| **Parallel** | Runs several paths at the same time: one per branch, or one per item in a list. | one per branch, or *Each item* |
-| **Join** | Waits for a Parallel node's branches and collects their outputs. | next, *If a branch fails* |
 | **End** | Finishes the run with a result (`{{last}}` by default). | none |
 | **Memory** | Not a step. Injected into the segments it is connected to, or into every segment of the group it sits in. | context |
 | **Knowledge** | Not a step. Documents to retrieve passages from (RAG), injected like memory. | context |
 | **Group** | A container. Its settings apply to every segment inside it, including nested groups. | none |
 | **Note** | A comment on the canvas. Never run. | none |
 
-Each output leads to one place, so every transition is unambiguous. Connecting an output again replaces its edge. Memory and knowledge use the diamond handles: drag from a context node's top handle to a segment's or group's bottom handle.
+An output can lead to several places: connect it again to add another path. Remove a connection by selecting it and clicking its ✕. Memory and knowledge use the diamond handles: drag from a context node's top handle to a segment's or group's bottom handle.
 
 ### Segments
 
@@ -34,26 +32,26 @@ Each output leads to one place, so every transition is unambiguous. Connecting a
 - **Structured output**: a JSON Schema the reply must match. LM Studio constrains generation to it where the model supports that, and the schema is also described in the system prompt. Replies are parsed (a ```` ```json ```` fence or surrounding prose is fine) and validated. If a reply doesn't match, the model is shown the problems and asked again, up to *Retries* times. The parsed value is the output, so conditions can read fields, e.g. `nodes.classify.output.category`.
 - **Save as variable** also stores the output in `vars.<name>`.
 - **Write to memory** appends the output to store memories.
+- **Several connections into it**: it waits for the paths and, by default, gets a message listing what each produced, so it can compare, rank, pick or classify them (see below).
 - **On error**: if something is connected to it, a failure (for example retries exhausted) goes down that path with `{{error}}` set, instead of stopping the run.
 
-### Parallel and Join
+### Paths at the same time
 
-A **Parallel** node runs paths at the same time:
+There is no special node for running things at once. **Connect an output to several steps and they all run at the same time**, as many as you like. **Connect several paths into one step and it waits for them.**
 
-- **Branches**: one output per branch, e.g. three reviewers with different instructions.
-- **For each item**: the *Each item* path runs once for every item of a list (an expression such as `vars.parts`), e.g. summarising every part of a long text. Each run sees its item as `{{branch.item}}`.
-
-Lead every branch to the same **Join** node. The run carries on from the Join once the branches are done.
-
-- **Each branch works on its own copy** of the conversation, variables, node outputs and memory, so branches never see each other's work.
-- **At the Join, branches merge in branch order** (item order for *For each item*), never in the order they finished, so a run gives the same result however long each branch takes. If two branches set the same variable, the later branch wins. Memory entries they wrote are kept, in branch order.
-- **The Join's output** (`{{nodes.<join>.output}}`, also `{{last}}`) holds each branch's last output: an object keyed by branch name, e.g. `{{nodes.views.output.skeptic}}`, or a list for *For each item*.
-- **Wait for**: every branch, or *the first to finish*, which stops the others and outputs the winner's result.
-- **Keep the branches' messages in the conversation**: off by default, so only the Join's output carries on. On: what the branches added follows in branch order.
-- **At most at once** limits how many branches run together. LM Studio queues requests a loaded model can't take yet; loading a model with more parallel predictions lets it answer several at once, each a little slower.
-- **If a branch fails**, the other branches are stopped. With something connected to the Join's *If a branch fails*, the run goes there with the error in `{{error}}`; otherwise the run fails.
-- Branches can't end the run: an End node inside a branch is an error. Questions from Ask nodes in different branches are asked one at a time.
-- Parallel nodes can be nested, each with its own Join.
+- **Each path works on its own copy** of the conversation, variables, node outputs and memory, so paths never see each other's work while they run.
+- **Where paths meet, the step waits for every path that can still get there.** A path that went another way (another case of a condition, a path that ended) isn't waited for, so connecting both cases of a condition into one step just works. The step then runs once.
+- **Paths merge in a fixed order**: the order of their first steps on the canvas, top to bottom (then left to right), never the order they finished, so a run comes out the same however long each path takes. Where two paths set the same variable, the later one wins; a variable only one path changed keeps that change. Node outputs from every path stay readable (`{{nodes.<key>.output}}`), visits add up, and memory entries are kept from every path.
+- **What arrived** is `{{inputs}}`: a list with one item per path (one item where only one path arrived), also kept as `{{nodes.<key>.inputs}}`. `{{last}}` is that list too where several paths met. `{{join(inputs, "\n\n")}}` gives them as text.
+- **Where paths meet** (in the step's editor, shown when several connections lead into it):
+  - **Wait for all** (default), or **Take the first**: go on with the first path to arrive and stop the others on their way.
+  - **Keep each path's messages**: off by default, so the conversation carries on from before the paths split. On: each path's messages follow, one path after another.
+  - Segments: **Show the paths' outputs to the model** (on by default) adds a message just before the segment's own listing what each path produced, under the title of the step it came from. A segment can then rank, compare, pick from or classify several candidates without any placeholders.
+- **Loops at the same time**: switch on *Run every iteration at the same time* on a count or for-each loop. Each iteration gets its own copy of the run (`{{loop.item}}`, `{{loop.index}}`, `{{loop.total}}` as usual); connect the end of *Each, at once* back to the loop. It waits for every iteration, then goes down *Done* with their results as its output, a list in iteration order.
+- **Model calls at once** (flow settings, default 4) limits how many replies are generated at the same time across all paths. LM Studio queues requests a loaded model can't take yet; loading a model with more parallel predictions lets it answer several at once.
+- **If a path fails**, the others are stopped and the run fails, unless the failing segment has an *On error* path. **End** finishes the whole run, stopping any other paths.
+- Questions from Ask nodes on different paths are asked one at a time.
+- Inside a path, `{{branch.name}}` (the key of its first step), `{{branch.index}}` and `{{branch.total}}` say which one it is.
 
 ### Groups
 
@@ -111,13 +109,14 @@ Write `{{ … }}` in any message or template. Inside, use an **expression**:
 | Name | Value |
 | --- | --- |
 | `input` | The run's input. |
-| `last` | Output of the previous step. |
+| `last` | Output of the previous step (a list where paths met). |
+| `inputs` | What arrived at this step: one item, or one per path where paths met. |
 | `vars.<name>` | Variables from Set, Ask and "Save as". |
-| `nodes.<key>.output` / `.text` / `.visits` / `.error` | Any node that has run. The key is shown on each card and can be renamed. |
+| `nodes.<key>.output` / `.text` / `.visits` / `.error` / `.inputs` | Any node that has run. The key is shown on each card and can be renamed. |
 | `loop.index` / `loop.iteration` / `loop.item` / `loop.total` | The loop being run. |
-| `branch.name` / `branch.index` / `branch.item` / `branch.total` | The Parallel branch being run. |
+| `branch.name` / `branch.index` / `branch.total` | The path being run, where paths split. |
 | `memory.<key>` | A memory's current text. |
-| `error` | The latest error, on an *On error* or *If a branch fails* path. |
+| `error` | The latest error, on an *On error* path. |
 
 Expressions support:
 
@@ -134,14 +133,15 @@ The **Variables** button in a node's editor lists what's available. Drag an item
 
 ## Running
 
-- **Run** (Ctrl/⌘ + Enter on the canvas) runs from Start with the input in the toolbar. Inside a zoomed-in segment, Ctrl/⌘ + Enter is that segment's Send, which tries it on its own like the classic editor: with the system prompts it inherits, its memory and knowledge exactly as a run would add them, and its placeholders filled in from the Start node's input and the variables and outputs of the last run.
+- **Run** (Ctrl/⌘ + Enter on the canvas) runs from Start with the input in the toolbar.
+- **Send** (Ctrl/⌘ + Enter inside a zoomed-in segment) **runs the flow up to that segment**, so it gets exactly what a run gives it: the conversation from the segments before it (as much as its *Sees* setting allows), what the paths that meet there produced, the variables, its memory and knowledge, and the settings it inherits. Paths that can't lead to it are skipped, and steps before it that are sent exactly what they were sent before reuse their earlier reply instead of asking the model again (marked *Reused* in the run panel), so only what you changed is generated. The steps show in the run panel like any run. If the run goes another way before reaching the segment (a condition, say), Send says so.
   - Send fills in an empty last assistant block, and carries on one that already has text, using the model's own prompt template so it continues the same message instead of starting a new one. Stopping and sending again continues the same reply; add an assistant block for a fresh one.
   - Each assistant block has **Regenerate** and **Continue from the caret** (Ctrl/⌘ + Shift + Enter). Continuing from the caret keeps the text before it, replaces the rest, and sends only the messages above that block. Models only see what comes before the caret, so they can't fill in a gap in the middle. Cutting the text is an undo step.
 - The flow is checked first. Errors (such as an invalid expression, a broken schema, no Start, or duplicate keys) stop the run. Warnings (such as an unreachable node, or a cycle with no condition, loop or question) don't. Problems show on the cards and in the toolbar.
 - A run works on a copy of the flow, so editing during a run doesn't change it halfway.
-- **Step limit** (flow settings, default 200): a run stops after this many steps, counted across all branches, so a loop that never ends can't run forever.
+- **Step limit** (flow settings, default 200): a run stops after this many steps, counted across all paths, so a loop that never ends can't run forever.
 - The **run panel** shows:
-  - every step: what was sent, the streamed reply, reasoning, retrieved passages and scores, attempts, timing and tokens. Steps in Parallel branches are indented and labelled with their branch.
+  - every step: what was sent, the streamed reply, reasoning, retrieved passages and scores, attempts, timing and tokens. Steps on paths running at the same time are indented and labelled with their path.
   - the conversation as it built up
   - the variables
   - the output
@@ -174,8 +174,8 @@ Start a new session from a template (the ⌄ next to + in the tabs, or **Templat
 | **Knowledge Q&A (RAG)** | Rewrite the question into a search query (setup only, schema) → answer from retrieved passages with citations. |
 | **Router** | Classify with a schema-constrained enum → condition → specialised segments in a group with a shared system prompt. |
 | **Draft, critique, revise** | Reflection: a loop where an editor (schema score and feedback) critiques against a style-guide memory, and a reviser rewrites until the score is good enough. |
-| **Several perspectives** | Fan-out: three isolated, setup-only segments in a group answer at the same time, and a final segment weighs up their views from the Join. |
-| **Summarise in parts** | Map-reduce: split a text into parts, summarise every part at the same time, then combine the summaries. |
+| **Several perspectives** | Fan-out: Start connects to three isolated, setup-only segments in a group, which answer at the same time; a final segment they all connect to weighs up their views. |
+| **Summarise in parts** | Map-reduce: split a text into parts, summarise every part at the same time in a parallel loop, then combine the summaries. |
 | **Structured extraction** | Extract JSON matching a schema, compute a value from it, and return the merged result. |
 
 ## Under the hood
@@ -185,8 +185,9 @@ The engine is pure TypeScript with no Vue or I/O. LM Studio, embeddings and the 
 | File | What it holds |
 | --- | --- |
 | `app/lib/flow/types.ts` | The data model and node defaults |
-| `app/lib/flow/graph.ts` | Connection rules, nesting, inherited settings, context sources, where Parallel branches meet, copying and repair |
-| `app/lib/flow/engine.ts` | The interpreter, including parallel branches (each runs on a copy of the run's state, merged at the Join) |
+| `app/lib/flow/graph.ts` | Connection rules, the order paths run in, what each node can reach, nesting, inherited settings, context sources, copying and repair |
+| `app/lib/flow/engine.ts` | The interpreter: paths split where an output has several edges (each on a copy of the run's state) and merge where they meet; also runs up to a segment for its Send |
+| `app/lib/flow/migrate.ts` | Turns v4 Parallel and Join nodes into plain wiring and parallel loops |
 | `app/lib/flow/expression.ts`, `template.ts` | The expression language and placeholders |
 | `app/lib/flow/json-schema.ts` | Schema validation (interpreted, CSP-safe) and JSON extraction |
 | `app/lib/flow/retrieval.ts` | Chunking, BM25, cosine similarity, rank fusion, MMR |

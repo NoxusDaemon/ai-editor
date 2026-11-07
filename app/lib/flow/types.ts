@@ -2,10 +2,10 @@
  * Flow model: a session's conversation is designed as a graph of nodes that a
  * run walks from Start, one node at a time, like a state machine.
  *
- * - Flow nodes (start, segment, condition, loop, set, ask, parallel, join, end)
- *   are connected by flow edges: one edge per output handle, so every transition
- *   is unambiguous. A Parallel node runs several paths at once, each on its own
- *   copy of the conversation and variables, and they meet again at a Join.
+ * - Flow nodes (start, segment, condition, loop, set, ask, end) are connected by
+ *   flow edges. An output with several edges runs all of them at the same time,
+ *   each path on its own copy of the conversation and variables; a node several
+ *   paths lead into waits for all of them (see `MergeSettings`).
  * - Context nodes (memory, knowledge) are not steps. They feed segments, either
  *   through a context edge or by sitting inside a group with them.
  * - Groups contain nodes and pass their settings (model, system prompt, context,
@@ -20,7 +20,7 @@ export interface Position {
   y: number
 }
 
-export const NODE_KINDS = ['start', 'segment', 'condition', 'loop', 'set', 'ask', 'parallel', 'join', 'end', 'memory', 'knowledge', 'group', 'note'] as const
+export const NODE_KINDS = ['start', 'segment', 'condition', 'loop', 'set', 'ask', 'end', 'memory', 'knowledge', 'group', 'note'] as const
 export type NodeKind = (typeof NODE_KINDS)[number]
 
 /** How much of the conversation so far a segment sees. */
@@ -44,6 +44,30 @@ interface NodeBase {
   parentId: string | null
 }
 
+export const MERGE_WAITS = ['all', 'first'] as const
+export type MergeWait = (typeof MERGE_WAITS)[number]
+
+/** What a step does when several paths lead into it. */
+export interface MergeSettings {
+  /**
+   * all: wait for every path that can still arrive (paths that went another
+   * way aren't waited for). first: go on with the first to arrive, and stop
+   * the others on their way here.
+   */
+  wait: MergeWait
+  /**
+   * Keep what each path added to the conversation, one path after another.
+   * Off: the conversation carries on from before the paths split, and the
+   * paths' outputs are available as `{{inputs}}`.
+   */
+  keepMessages: boolean
+}
+
+/** A step of a run: it can be the target of flow edges. */
+interface StepBase extends NodeBase {
+  merge: MergeSettings
+}
+
 /** Settings a segment inherits from the groups around it and from the flow. Empty / null / 'inherit' = inherit. */
 export interface InheritableSettings {
   /** LM Studio model key. */
@@ -63,7 +87,7 @@ export interface StartNode extends NodeBase {
   input: string
 }
 
-export interface SegmentNode extends NodeBase, InheritableSettings {
+export interface SegmentNode extends StepBase, InheritableSettings {
   kind: 'segment'
   /** Messages (templated) and snippet trays, edited like a chat. */
   blocks: Block[]
@@ -77,6 +101,8 @@ export interface SegmentNode extends NodeBase, InheritableSettings {
   saveAs: string
   /** Store memories that the output is appended to. */
   memoryWrites: string[]
+  /** When several paths meet here, add their outputs as a message just before the segment's own. */
+  showInputs: boolean
 }
 
 export interface ConditionBranch {
@@ -87,7 +113,7 @@ export interface ConditionBranch {
 }
 
 /** Takes the first branch whose expression is true, or "else". */
-export interface ConditionNode extends NodeBase {
+export interface ConditionNode extends StepBase {
   kind: 'condition'
   branches: ConditionBranch[]
 }
@@ -96,7 +122,7 @@ export const LOOP_MODES = ['count', 'while', 'forEach'] as const
 export type LoopMode = (typeof LOOP_MODES)[number]
 
 /** Sends the run down "body" until it is done, then down "done". The body leads back to the loop. */
-export interface LoopNode extends NodeBase {
+export interface LoopNode extends StepBase {
   kind: 'loop'
   mode: LoopMode
   count: number
@@ -106,6 +132,8 @@ export interface LoopNode extends NodeBase {
   items: string
   /** Safety limit on iterations, whatever the mode. */
   max: number
+  /** Count and for-each: run every iteration at the same time, each on its own copy of the run. Its output lists their results. */
+  parallel: boolean
 }
 
 export interface Assignment {
@@ -115,13 +143,13 @@ export interface Assignment {
 }
 
 /** Sets variables (`vars.<name>`), e.g. the state of a state machine. */
-export interface SetNode extends NodeBase {
+export interface SetNode extends StepBase {
   kind: 'set'
   assignments: Assignment[]
 }
 
 /** Pauses the run and asks the person running it (human in the loop). */
-export interface AskNode extends NodeBase {
+export interface AskNode extends StepBase {
   kind: 'ask'
   prompt: string
   saveAs: string
@@ -129,43 +157,7 @@ export interface AskNode extends NodeBase {
   addToConversation: boolean
 }
 
-export const PARALLEL_MODES = ['branches', 'map'] as const
-export type ParallelMode = (typeof PARALLEL_MODES)[number]
-
-export interface ParallelBranch {
-  /** Also the id of the branch's output handle. */
-  id: string
-  label: string
-}
-
-/**
- * Runs several paths at the same time. Each starts from a copy of the
- * conversation and variables; they meet again at a Join node.
- */
-export interface ParallelNode extends NodeBase {
-  kind: 'parallel'
-  /** branches: one output per branch. map: the "Each item" path runs once per item of a list. */
-  mode: ParallelMode
-  branches: ParallelBranch[]
-  /** `map`: an expression giving the list; each run sees its item as `branch.item`. */
-  items: string
-  /** Most branches running at once. */
-  concurrency: number
-}
-
-export const JOIN_WAITS = ['all', 'first'] as const
-export type JoinWait = (typeof JOIN_WAITS)[number]
-
-/** Where the branches of a Parallel node meet again. Its output collects theirs. */
-export interface JoinNode extends NodeBase {
-  kind: 'join'
-  /** all: wait for every branch. first: take the first branch to finish and stop the others. */
-  wait: JoinWait
-  /** Add the messages the branches added to the conversation, in branch order. */
-  keepConversation: boolean
-}
-
-export interface EndNode extends NodeBase {
+export interface EndNode extends StepBase {
   kind: 'end'
   /** The run's result. A single `{{expression}}` keeps its value as is (e.g. an object). */
   output: string
@@ -247,8 +239,6 @@ export type FlowNode
     | LoopNode
     | SetNode
     | AskNode
-    | ParallelNode
-    | JoinNode
     | EndNode
     | MemoryNode
     | KnowledgeNode
@@ -261,7 +251,7 @@ export type ContextNode = MemoryNode | KnowledgeNode
 export interface FlowEdge {
   id: string
   source: string
-  /** Output handle on the source: `out`, a condition or parallel branch id, `body`, `ctx`, … */
+  /** Output handle on the source: `out`, a condition case id, `body`, `ctx`, … Several edges can leave one handle: they run at the same time. */
   sourceHandle: string
   target: string
 }
@@ -275,6 +265,8 @@ export interface FlowSettings {
   window: number
   /** A run stops after this many steps, so a loop that never ends can't run forever. */
   maxSteps: number
+  /** Model calls running at the same time, at most, across every path of a run. */
+  concurrency: number
 }
 
 export interface Flow {
@@ -290,8 +282,6 @@ export const DEFAULT_TITLES: Record<NodeKind, string> = {
   loop: 'Loop',
   set: 'Set variables',
   ask: 'Ask user',
-  parallel: 'Parallel',
-  join: 'Join',
   end: 'End',
   memory: 'Memory',
   knowledge: 'Knowledge',
@@ -308,6 +298,7 @@ export const createFlowSettings = (init: Partial<FlowSettings> = {}): FlowSettin
   context: 'conversation',
   window: 6,
   maxSteps: 200,
+  concurrency: 4,
   ...init
 })
 
@@ -322,6 +313,8 @@ const inherit = (): InheritableSettings => ({
 
 type NodeDefaults = { [K in NodeKind]: () => Omit<NodeOf<K>, keyof NodeBase | 'kind'> }
 
+export const createMergeSettings = (): MergeSettings => ({ wait: 'all', keepMessages: false })
+
 const DEFAULTS: NodeDefaults = {
   start: () => ({ input: '' }),
   segment: () => ({
@@ -331,20 +324,15 @@ const DEFAULTS: NodeDefaults = {
     schema: '',
     retries: 2,
     saveAs: '',
-    memoryWrites: []
+    memoryWrites: [],
+    showInputs: true,
+    merge: createMergeSettings()
   }),
-  condition: () => ({ branches: [{ id: createId(), label: '', expression: '' }] }),
-  loop: () => ({ mode: 'count', count: 3, condition: '', items: '', max: 10 }),
-  set: () => ({ assignments: [{ id: createId(), name: '', expression: '' }] }),
-  ask: () => ({ prompt: '', saveAs: 'answer', addToConversation: true }),
-  parallel: () => ({
-    mode: 'branches',
-    branches: [{ id: createId(), label: 'Branch 1' }, { id: createId(), label: 'Branch 2' }],
-    items: '',
-    concurrency: 4
-  }),
-  join: () => ({ wait: 'all', keepConversation: false }),
-  end: () => ({ output: '{{last}}' }),
+  condition: () => ({ branches: [{ id: createId(), label: '', expression: '' }], merge: createMergeSettings() }),
+  loop: () => ({ mode: 'count', count: 3, condition: '', items: '', max: 10, parallel: false, merge: createMergeSettings() }),
+  set: () => ({ assignments: [{ id: createId(), name: '', expression: '' }], merge: createMergeSettings() }),
+  ask: () => ({ prompt: '', saveAs: 'answer', addToConversation: true, merge: createMergeSettings() }),
+  end: () => ({ output: '{{last}}', merge: createMergeSettings() }),
   memory: () => ({
     memory: 'notes',
     content: '',
@@ -397,3 +385,6 @@ export function createEdge(source: string, sourceHandle: string, target: string)
 }
 
 export const isContextNode = (node: FlowNode): node is ContextNode => node.kind === 'memory' || node.kind === 'knowledge'
+
+/** Nodes a run steps through. */
+export type StepNode = SegmentNode | ConditionNode | LoopNode | SetNode | AskNode | EndNode

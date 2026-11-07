@@ -103,7 +103,7 @@ describe('generation store', () => {
     await generation.send(session.id, segment.id)
 
     expect(llm.generate).not.toHaveBeenCalled()
-    expect(dialogs.notify).toHaveBeenCalledWith(expect.objectContaining({ title: 'Could not fill in the placeholders' }))
+    expect(dialogs.notify).toHaveBeenCalledWith(expect.objectContaining({ title: 'Fix 1 problem before running' }))
     expect(messages()).toHaveLength(before)
   })
 
@@ -161,7 +161,7 @@ describe('generation store', () => {
 
     expect(messages().at(-1)!.role).toBe('user')
     expect(generation.runs[segment.id]).toMatchObject({ status: 'error', error: 'LM Studio is not reachable' })
-    expect(dialogs.notify).toHaveBeenCalledWith(expect.objectContaining({ title: 'Generation failed', color: 'error' }))
+    expect(dialogs.notify).toHaveBeenCalledWith(expect.objectContaining({ title: 'Run failed', description: 'LM Studio is not reachable', color: 'error' }))
   })
 
   it('stops on request and keeps what was generated so far', async () => {

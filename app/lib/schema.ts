@@ -2,28 +2,28 @@
  * Validation, migration and serialisation of workspaces: the sessions stored
  * in a workspace database, and exported files.
  *
- * Current format (v4):  { "format": "ai-editor", "version": 4, "sessions": Session[], "sidebars": Sidebars }, each session holding a flow
+ * Current format (v5):  { "format": "ai-editor", "version": 5, "sessions": Session[], "sidebars": Sidebars }, each session holding a flow
+ * v4:                   flows could have Parallel and Join nodes; they become plain fan-out wiring and parallel loops
  * v3:                   sessions held a flat list of blocks instead of a flow
  * v2:                   { "format": "ai-editor", "version": 2, "sessions" } with snippets as plain strings
  * Legacy format (v1):   TabsItem[] with { label, selectedModel, promptsList: [{ key, type, content }] }
  *
- * Older files open as a flow with one segment holding their blocks. Within v4,
+ * Older files open as a flow with one segment holding their blocks. Within v4 and v5,
  * missing node fields take their defaults, so files written before a field
  * existed still open.
  */
 import { z } from 'zod'
 import { sanitizeFlow } from './flow/graph'
+import { migrateParallelNodes, type LegacyFlow } from './flow/migrate'
 import { createConversationFlow } from './flow/templates'
 import {
   CONTEXT_MODES,
   DEFAULT_KNOWLEDGE_INSTRUCTIONS,
-  JOIN_WAITS,
   LOOP_MODES,
   MEMORY_TYPES,
-  PARALLEL_MODES,
+  MERGE_WAITS,
   PLACEMENTS,
-  SEARCH_MODES,
-  type Flow
+  SEARCH_MODES
 } from './flow/types'
 import {
   createId,
@@ -41,7 +41,7 @@ import {
 z.config({ jitless: true })
 
 export const FILE_FORMAT = 'ai-editor'
-export const FILE_VERSION = 4
+export const FILE_VERSION = 5
 
 export class InvalidDocumentError extends Error {
   override name = 'InvalidDocumentError'
@@ -61,7 +61,7 @@ const blocksSchema = z.array(z.discriminatedUnion('kind', [
   z.object({ id: idSchema, kind: z.literal('snippets'), items: snippetItemsSchema })
 ]))
 
-// ── Flows (v4) ──────────────────────────────────────────────────────────
+// ── Flows (v4, v5) ──────────────────────────────────────────────────────────
 
 const text = (fallback = '') => z.string().default(fallback)
 const count = (fallback: number, min = 0) => z.number().int().min(min).default(fallback)
@@ -84,6 +84,12 @@ const inheritable = {
   ephemeral: z.boolean().nullable().default(null)
 }
 
+const merge = {
+  merge: z.object({ wait: z.enum(MERGE_WAITS).default('all'), keepMessages: z.boolean().default(false) }).prefault({})
+}
+
+const PARALLEL_MODES = ['branches', 'map'] as const
+
 const nodeSchema = z.discriminatedUnion('kind', [
   z.object({ ...nodeBase, kind: z.literal('start'), input: text() }),
   z.object({
@@ -95,12 +101,15 @@ const nodeSchema = z.discriminatedUnion('kind', [
     schema: text(),
     retries: count(2),
     saveAs: text(),
-    memoryWrites: z.array(z.string()).default([])
+    memoryWrites: z.array(z.string()).default([]),
+    showInputs: z.boolean().default(true),
+    ...merge
   }),
   z.object({
     ...nodeBase,
     kind: z.literal('condition'),
-    branches: z.array(z.object({ id: idSchema, label: text(), expression: text() })).default([])
+    branches: z.array(z.object({ id: idSchema, label: text(), expression: text() })).default([]),
+    ...merge
   }),
   z.object({
     ...nodeBase,
@@ -109,14 +118,18 @@ const nodeSchema = z.discriminatedUnion('kind', [
     count: count(3),
     condition: text(),
     items: text(),
-    max: count(10, 1)
+    max: count(10, 1),
+    parallel: z.boolean().default(false),
+    ...merge
   }),
   z.object({
     ...nodeBase,
     kind: z.literal('set'),
-    assignments: z.array(z.object({ id: idSchema, name: text(), expression: text() })).default([])
+    assignments: z.array(z.object({ id: idSchema, name: text(), expression: text() })).default([]),
+    ...merge
   }),
-  z.object({ ...nodeBase, kind: z.literal('ask'), prompt: text(), saveAs: text(), addToConversation: z.boolean().default(true) }),
+  z.object({ ...nodeBase, ...merge, kind: z.literal('ask'), prompt: text(), saveAs: text(), addToConversation: z.boolean().default(true) }),
+  // v4 only: migrated by `migrateParallelNodes`.
   z.object({
     ...nodeBase,
     kind: z.literal('parallel'),
@@ -125,8 +138,8 @@ const nodeSchema = z.discriminatedUnion('kind', [
     items: text(),
     concurrency: count(4, 1)
   }),
-  z.object({ ...nodeBase, kind: z.literal('join'), wait: z.enum(JOIN_WAITS).default('all'), keepConversation: z.boolean().default(false) }),
-  z.object({ ...nodeBase, kind: z.literal('end'), output: text('{{last}}') }),
+  z.object({ ...nodeBase, kind: z.literal('join'), wait: z.enum(MERGE_WAITS).default('all'), keepConversation: z.boolean().default(false) }),
+  z.object({ ...nodeBase, ...merge, kind: z.literal('end'), output: text('{{last}}') }),
   z.object({
     ...nodeBase,
     kind: z.literal('memory'),
@@ -173,7 +186,8 @@ const flowSchema = z.object({
     maxTokens: z.number().int().positive().nullable().default(null),
     context: z.enum(CONTEXT_MODES).default('conversation'),
     window: count(6, 1),
-    maxSteps: count(200, 1)
+    maxSteps: count(200, 1),
+    concurrency: count(4, 1)
   }).prefault({}),
   nodes: z.array(nodeSchema),
   edges: z.array(z.object({ id: idSchema, source: z.string(), sourceHandle: z.string(), target: z.string() })).default([])
@@ -185,7 +199,7 @@ const sessionSchema = z.object({ id: idSchema, title: z.string(), model: z.strin
 
 const workspaceFileSchema = z.object({
   format: z.literal(FILE_FORMAT),
-  version: z.literal(FILE_VERSION),
+  version: z.union([z.literal(4), z.literal(FILE_VERSION)]),
   sessions: z.array(sessionSchema),
   sidebars: sidebarsSchema
 })
@@ -305,7 +319,7 @@ export function parseWorkspace(input: unknown): Workspace {
   const current = workspaceFileSchema.safeParse(input)
   if (current.success) {
     const { sessions, sidebars } = current.data
-    return repair({ sessions: sessions.map(session => ({ ...session, flow: session.flow as Flow })), sidebars })
+    return repair({ sessions: sessions.map(session => ({ ...session, flow: migrateParallelNodes(session.flow as LegacyFlow) })), sidebars })
   }
 
   const v3 = v3FileSchema.safeParse(input)
@@ -332,7 +346,7 @@ export function parseWorkspace(input: unknown): Workspace {
 export function parseSession(input: unknown): Session {
   const parsed = sessionSchema.safeParse(input)
   if (!parsed.success) throw new InvalidDocumentError(`A session is damaged: ${z.prettifyError(parsed.error)}`)
-  return { ...parsed.data, flow: sanitizeFlow(parsed.data.flow as Flow) }
+  return { ...parsed.data, flow: sanitizeFlow(migrateParallelNodes(parsed.data.flow as LegacyFlow)) }
 }
 
 /** The snippet sidebars as a workspace database stores them; empty ones if damaged. */
