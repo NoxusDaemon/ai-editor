@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { FLOW_TEMPLATES } from '~/lib/flow/templates'
-import { InvalidDocumentError, parseWorkspace, serializeWorkspace } from '~/lib/schema'
+import { InvalidDocumentError, parseSession, parseWorkspace, serializeWorkspace } from '~/lib/schema'
 import { createDefaultSession, createSection, createSession, createSidebars, createSnippet, type Session, type Workspace } from '~/lib/workspace'
 
 const workspaceOf = (sessions: Session[], sidebars = createSidebars()): Workspace => ({ sessions, sidebars })
@@ -13,6 +13,24 @@ describe('workspace schema', () => {
       { left: [createSection('Plot'), createSnippet('a twist')], right: [createSnippet('Be brief')] }
     )
     expect(parseWorkspace(JSON.parse(serializeWorkspace(workspace)))).toEqual(workspace)
+  })
+
+  it('keeps which sessions are archived, in files and stored sessions', () => {
+    const archived = { ...createDefaultSession('Archived'), archivedAt: 1_700_000_000_000 }
+    const open = createDefaultSession('Open')
+    const file = JSON.parse(serializeWorkspace(workspaceOf([open, archived])))
+
+    expect(file.version).toBe(5)
+    expect('archivedAt' in file.sessions[0]).toBe(false)
+    expect(parseWorkspace(file).sessions.map(s => s.archivedAt)).toEqual([undefined, 1_700_000_000_000])
+    expect(parseSession(JSON.parse(JSON.stringify(archived))).archivedAt).toBe(1_700_000_000_000)
+    // Open sessions are stored as they were before archiving existed.
+    expect(JSON.stringify(parseSession(JSON.parse(JSON.stringify(open))))).not.toContain('archivedAt')
+  })
+
+  it('opens a session whose archive time is damaged as a tab', () => {
+    const session = { ...createDefaultSession('A'), archivedAt: 'yesterday' }
+    expect(parseSession(JSON.parse(JSON.stringify(session))).archivedAt).toBeUndefined()
   })
 
   it('round-trips every template flow', () => {

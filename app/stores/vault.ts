@@ -5,7 +5,7 @@ import { createCipher, DecryptionError } from '~/lib/crypto'
 import { decryptDocument, encodeEncryptedDocument, encodeJsonDocument, inspectDocument } from '~/lib/document'
 import { cloneFlow } from '~/lib/flow/graph'
 import { FILE_VERSION, InvalidDocumentError, parseSession, parseSidebars } from '~/lib/schema'
-import { createDefaultSession, createSidebars, type Session, type Sidebars, type Workspace } from '~/lib/workspace'
+import { createDefaultSession, createSidebars, isArchived, type Session, type Sidebars, type Workspace } from '~/lib/workspace'
 import { errorMessage, useServices } from '~/services/container'
 import { withExtension, type DocumentKind, type FileRef } from '~/services/files'
 import { VAULT_PAGE_SIZE, VaultError, type VaultContents, type VaultOp } from '~/services/vault'
@@ -466,7 +466,7 @@ export const useVaultStore = defineStore('vault', () => {
     return password === null ? null : unlocked ?? null
   }
 
-  /** Adds sessions and snippets to the open workspace, as copies so ids never clash. */
+  /** Adds sessions and snippets to the open workspace, as copies so ids never clash. Archived sessions go to the archive. */
   function merge(imported: Workspace) {
     const copies = imported.sessions.map(session => ({ ...session, id: crypto.randomUUID(), flow: cloneFlow(session.flow) }))
     workspace.addSessions(copies)
@@ -491,7 +491,9 @@ export const useVaultStore = defineStore('vault', () => {
       }
       merge(imported)
       const count = imported.sessions.length
-      dialogs.notify({ title: `Imported ${count === 1 ? '1 session' : `${count} sessions`}`, description: `From ${name}.`, color: 'success' })
+      const archived = imported.sessions.filter(isArchived).length
+      const where = !archived ? '' : archived === count ? ` ${count === 1 ? 'It is' : 'They are'} in the archive.` : ` ${archived} of them ${archived === 1 ? 'is' : 'are'} in the archive.`
+      dialogs.notify({ title: `Imported ${count === 1 ? '1 session' : `${count} sessions`}`, description: `From ${name}.${where}`, color: 'success' })
       return true
     } catch (error) {
       report(`Could not import ${name}`, error)
@@ -511,7 +513,10 @@ export const useVaultStore = defineStore('vault', () => {
     }
   }
 
-  /** Exports sessions (with the snippet sidebars when exporting all of them) to a JSON or encrypted file. */
+  /**
+   * Exports sessions to a JSON or encrypted file. All of them means the archived
+   * ones too (marked as archived), and the snippet sidebars.
+   */
   async function exportSessions(kind: Exclude<DocumentKind, 'vault'>, sessionIds?: string[]): Promise<boolean> {
     const { files, dialogs } = useServices()
     const sessions = sessionIds ? workspace.sessions.filter(session => sessionIds.includes(session.id)) : workspace.sessions

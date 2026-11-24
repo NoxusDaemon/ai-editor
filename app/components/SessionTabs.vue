@@ -8,7 +8,7 @@
       @wheel.passive="onWheel"
     >
       <UContextMenu
-        v-for="session in workspace.sessions"
+        v-for="session in workspace.openSessions"
         :key="session.id"
         :items="menuFor(session)"
       >
@@ -23,7 +23,7 @@
           data-testid="session-tab"
           @click="workspace.select(session.id)"
           @dblclick="startRename(session)"
-          @auxclick="event => event.button === 1 && close(session)"
+          @auxclick="event => event.button === 1 && archive(session)"
           @dragenter="workspace.select(session.id)"
           @keydown="onKeydown($event, session)"
         >
@@ -55,9 +55,10 @@
             color="neutral"
             variant="ghost"
             tabindex="-1"
-            :aria-label="`Close ${session.title}`"
+            :aria-label="`Archive ${session.title}`"
             class="opacity-0 group-hover:opacity-100 group-data-active:opacity-100"
-            @click.stop="close(session)"
+            data-testid="archive-session"
+            @click.stop="archive(session)"
           />
         </div>
       </UContextMenu>
@@ -92,6 +93,7 @@
           data-testid="add-session-template"
         />
       </UDropdownMenu>
+      <SessionArchive />
     </div>
   </nav>
 </template>
@@ -99,13 +101,13 @@
 <script setup lang="ts">
 import type { ContextMenuItem, DropdownMenuItem } from '@nuxt/ui'
 import { FLOW_TEMPLATES } from '~/lib/flow/templates'
-import { sessionHasContent, type Session } from '~/lib/workspace'
-import { useServices } from '~/services/container'
+import type { Session } from '~/lib/workspace'
 import { vSelectOnMount } from '~/utils/directives'
 
 const workspace = useWorkspaceStore()
 const generation = useGenerationStore()
 const flowRun = useFlowRunStore()
+const deleteSession = useDeleteSession()
 const tablist = useTemplateRef('tablist')
 
 const templateItems: DropdownMenuItem[][] = [
@@ -141,17 +143,14 @@ function commitRename() {
   renamingId.value = null
 }
 
-async function close(session: Session) {
-  if (sessionHasContent(session)) {
-    const confirmed = await useServices().dialogs.confirm({
-      title: `Delete ${session.title}?`,
-      description: 'Its flow, saved runs and memory are deleted from the workspace. Export it first to keep a copy.',
-      confirmLabel: 'Delete session',
-      danger: true
-    })
-    if (!confirmed) return
-  }
-  workspace.closeSession(session.id)
+/** Closing a tab archives its session, which can be opened again from the archive. */
+function archive(session: Session, refocus = false) {
+  workspace.archiveSession(session.id)
+  if (refocus) focusTab(workspace.activeId)
+}
+
+async function remove(session: Session, refocus = false) {
+  if (await deleteSession(session) && refocus) focusTab(workspace.activeId)
 }
 
 function menuFor(session: Session): ContextMenuItem[][] {
@@ -161,14 +160,16 @@ function menuFor(session: Session): ContextMenuItem[][] {
       { label: 'Duplicate', icon: 'i-lucide-copy', onSelect: () => workspace.duplicate(session.id) }
     ],
     [
-      { label: 'Close', icon: 'i-lucide-x', color: 'error', onSelect: () => void close(session) }
+      { label: 'Archive', icon: 'i-lucide-archive', onSelect: () => archive(session) },
+      { label: 'Delete', icon: 'i-lucide-trash-2', color: 'error', onSelect: () => void remove(session) }
     ]
   ]
 }
 
 function onKeydown(event: KeyboardEvent, session: Session) {
-  const index = workspace.sessions.findIndex(s => s.id === session.id)
-  const last = workspace.sessions.length - 1
+  const tabs = workspace.openSessions
+  const index = tabs.findIndex(s => s.id === session.id)
+  const last = tabs.length - 1
   const target = {
     ArrowLeft: Math.max(0, index - 1),
     ArrowRight: Math.min(last, index + 1),
@@ -178,7 +179,7 @@ function onKeydown(event: KeyboardEvent, session: Session) {
 
   if (target !== undefined) {
     event.preventDefault()
-    const next = workspace.sessions[target]!
+    const next = tabs[target]!
     workspace.select(next.id)
     focusTab(next.id)
   } else if (event.key === 'F2') {
@@ -186,7 +187,8 @@ function onKeydown(event: KeyboardEvent, session: Session) {
     startRename(session)
   } else if (event.key === 'Delete') {
     event.preventDefault()
-    void close(session)
+    if (event.shiftKey) void remove(session, true)
+    else archive(session, true)
   }
 }
 

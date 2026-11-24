@@ -170,6 +170,24 @@ describe('flow run store', () => {
     expect(flowRun.runs[session.id]!.status).toBe('stopped')
   })
 
+  it('stops the run of an archived session, and shows it again when the session is opened', async () => {
+    const { llm, workspace, flowRun } = setup()
+    const session = workspace.activeSession
+    llm.generate.mockImplementation(({ signal }: GenerateRequest) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+    }))
+
+    const running = flowRun.run(session.id)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(flowRun.isRunning(session.id)).toBe(true)
+    workspace.archiveSession(session.id)
+    await running
+
+    expect(flowRun.runs[session.id]!.status).toBe('stopped')
+    workspace.unarchiveSession(session.id)
+    expect(flowRun.displayed(session.id)!.status).toBe('stopped')
+  })
+
   it('closes an open question when the run is stopped', async () => {
     const { dialogs, workspace, flowRun } = setup()
     const session = workspace.addSession(template('chat'))

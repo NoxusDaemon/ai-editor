@@ -1,5 +1,5 @@
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FLOW_TEMPLATES } from '~/lib/flow/templates'
 import { createDefaultSession, createSection, createSidebars, createSnippet } from '~/lib/workspace'
 import { HISTORY_MAX_CHARS, useWorkspaceStore } from '~/stores/workspace'
@@ -27,7 +27,7 @@ describe('workspace store', () => {
   it('adds sessions with unique titles and activates them', () => {
     const workspace = useWorkspaceStore()
     workspace.addSession()
-    workspace.closeSession(workspace.sessions[0]!.id)
+    workspace.deleteSession(workspace.sessions[0]!.id)
     const added = workspace.addSession()
 
     expect(workspace.sessions.map(s => s.title)).toEqual(['Session 2', 'Session 3'])
@@ -41,22 +41,22 @@ describe('workspace store', () => {
     expect(rag.flow.nodes.some(n => n.kind === 'knowledge')).toBe(true)
   })
 
-  it('selects a neighbour when the active session is closed', () => {
+  it('selects a neighbour when the active session is deleted', () => {
     const workspace = useWorkspaceStore()
     const [a, b, c] = [workspace.sessions[0]!, workspace.addSession(), workspace.addSession()]
 
     workspace.select(b.id)
-    workspace.closeSession(b.id)
+    workspace.deleteSession(b.id)
     expect(workspace.activeId).toBe(c.id)
 
-    workspace.closeSession(c.id)
+    workspace.deleteSession(c.id)
     expect(workspace.activeId).toBe(a.id)
   })
 
   it('replaces the last session instead of leaving the workspace empty', () => {
     const workspace = useWorkspaceStore()
     const only = workspace.sessions[0]!
-    workspace.closeSession(only.id)
+    workspace.deleteSession(only.id)
     expect(workspace.sessions).toHaveLength(1)
     expect(workspace.activeSession.id).not.toBe(only.id)
   })
@@ -268,13 +268,171 @@ describe('workspace store', () => {
     expect(workspace.sidebars).toEqual(sidebars)
   })
 
-  it('keeps the sidebars when the last session is closed', () => {
+  it('keeps the sidebars when the last session is deleted', () => {
     const workspace = useWorkspaceStore()
     const items = [createSection('Generic'), createSnippet('Be concise')]
     workspace.setSidebar('left', items)
 
-    workspace.closeSession(workspace.activeId)
+    workspace.deleteSession(workspace.activeId)
 
     expect(workspace.sidebars).toEqual({ left: items, right: [] })
+  })
+})
+
+describe('session archive', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  /** Three tabs, the middle one edited (so it has undo history) and shown. */
+  function threeTabs() {
+    const workspace = useWorkspaceStore()
+    const [a, b, c] = [workspace.sessions[0]!, workspace.addSession(), workspace.addSession()]
+    workspace.updateFlowSettings(b.id, { system: 'Be terse' })
+    workspace.select(b.id)
+    return { workspace, a, b, c }
+  }
+
+  const titles = (sessions: readonly { title: string }[]) => sessions.map(s => s.title)
+
+  it('archives a tab, keeping the session with its flow and undo history', () => {
+    const { workspace, b, c } = threeTabs()
+
+    workspace.archiveSession(b.id)
+
+    expect(titles(workspace.openSessions)).toEqual(['Session 1', 'Session 3'])
+    expect(titles(workspace.archivedSessions)).toEqual(['Session 2'])
+    expect(workspace.sessions).toHaveLength(3)
+    expect(workspace.findSession(b.id)!.archivedAt).toEqual(expect.any(Number))
+    expect(workspace.findFlow(b.id)!.settings.system).toBe('Be terse')
+    expect(workspace.canUndo(b.id)).toBe(true)
+    // The tab that took its place is shown.
+    expect(workspace.activeId).toBe(c.id)
+    expect(workspace.activeSession.id).toBe(c.id)
+  })
+
+  it('shows the tab before when the last tab on the right is archived', () => {
+    const { workspace, b, c } = threeTabs()
+    workspace.select(c.id)
+    workspace.archiveSession(c.id)
+    expect(workspace.activeId).toBe(b.id)
+  })
+
+  it('keeps showing the active tab when another one is archived', () => {
+    const { workspace, a, b } = threeTabs()
+    workspace.archiveSession(a.id)
+    expect(workspace.activeId).toBe(b.id)
+  })
+
+  it('opens a new session in place of the last tab when it is archived', () => {
+    const workspace = useWorkspaceStore()
+    const only = workspace.sessions[0]!
+
+    workspace.archiveSession(only.id)
+
+    expect(titles(workspace.archivedSessions)).toEqual(['Session 1'])
+    expect(titles(workspace.openSessions)).toEqual(['Session 2'])
+    expect(workspace.activeSession.title).toBe('Session 2')
+  })
+
+  it('opens an archived session again as the last tab, with its undo history', () => {
+    const { workspace, a, b } = threeTabs()
+    workspace.archiveSession(b.id)
+    workspace.select(a.id)
+
+    workspace.unarchiveSession(b.id)
+
+    expect(titles(workspace.openSessions)).toEqual(['Session 1', 'Session 3', 'Session 2'])
+    expect(workspace.archivedSessions).toEqual([])
+    expect(workspace.activeId).toBe(b.id)
+    expect('archivedAt' in workspace.findSession(b.id)!).toBe(false)
+    expect(workspace.undo(b.id)).toBe(true)
+    expect(workspace.findFlow(b.id)!.settings.system).toBe('')
+  })
+
+  it('lists the archive with the most recently archived first', () => {
+    const { workspace, a, b, c } = threeTabs()
+    vi.spyOn(Date, 'now').mockReturnValueOnce(1_000).mockReturnValueOnce(3_000).mockReturnValueOnce(2_000)
+    workspace.archiveSession(a.id)
+    workspace.archiveSession(b.id)
+    workspace.archiveSession(c.id)
+
+    expect(titles(workspace.archivedSessions)).toEqual(['Session 2', 'Session 3', 'Session 1'])
+  })
+
+  it('never shows an archived session, and ignores archiving it again', () => {
+    const { workspace, a, b } = threeTabs()
+    workspace.archiveSession(a.id)
+    const archivedAt = workspace.findSession(a.id)!.archivedAt
+
+    workspace.select(a.id)
+    workspace.archiveSession(a.id)
+
+    expect(workspace.activeId).toBe(b.id)
+    expect(workspace.findSession(a.id)!.archivedAt).toBe(archivedAt)
+  })
+
+  it('deletes an archived session without touching the tabs', () => {
+    const { workspace, b } = threeTabs()
+    workspace.archiveSession(b.id)
+    const shown = workspace.activeId
+
+    workspace.deleteSession(b.id)
+
+    expect(workspace.findSession(b.id)).toBeUndefined()
+    expect(workspace.archivedSessions).toEqual([])
+    expect(workspace.openSessions).toHaveLength(2)
+    expect(workspace.activeId).toBe(shown)
+    expect(workspace.canUndo(b.id)).toBe(false)
+  })
+
+  it('keeps the archive and its undo history when the last tab is deleted', () => {
+    const { workspace, a, b, c } = threeTabs()
+    workspace.archiveSession(a.id)
+    workspace.archiveSession(b.id)
+
+    workspace.deleteSession(c.id)
+
+    expect(titles(workspace.archivedSessions).sort()).toEqual(['Session 1', 'Session 2'])
+    expect(workspace.openSessions).toHaveLength(1)
+    expect(workspace.activeSession.id).not.toBe(c.id)
+    expect(workspace.canUndo(b.id)).toBe(true)
+  })
+
+  it('numbers new sessions after the open tabs, never reusing an archived title', () => {
+    const { workspace, a, b } = threeTabs()
+    workspace.archiveSession(a.id)
+    workspace.archiveSession(b.id)
+
+    // One tab is open ("Session 3"), and "Session 2" is archived.
+    expect(workspace.addSession().title).toBe('Session 4')
+  })
+
+  it('opens a new tab when a loaded workspace has only archived sessions', () => {
+    const workspace = useWorkspaceStore()
+    const archived = { ...createDefaultSession('Old'), archivedAt: 1 }
+
+    workspace.restore({ sessions: [archived], sidebars: createSidebars() })
+
+    expect(titles(workspace.archivedSessions)).toEqual(['Old'])
+    expect(titles(workspace.openSessions)).toEqual(['Session 1'])
+    expect(workspace.activeSession.title).toBe('Session 1')
+  })
+
+  it('shows the first open one of added sessions, and stays put if all are archived', () => {
+    const workspace = useWorkspaceStore()
+    const shown = workspace.activeId
+
+    workspace.addSessions([{ ...createDefaultSession('Archived'), archivedAt: 1 }])
+    expect(workspace.activeId).toBe(shown)
+
+    const open = createDefaultSession('Open')
+    workspace.addSessions([{ ...createDefaultSession('Archived too'), archivedAt: 2 }, open])
+    expect(workspace.activeId).toBe(open.id)
+    expect(titles(workspace.archivedSessions)).toEqual(['Archived too', 'Archived'])
   })
 })

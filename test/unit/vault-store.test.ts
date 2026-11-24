@@ -159,17 +159,44 @@ describe('vault store', () => {
     expect(services.dialogs.notify).toHaveBeenCalledWith(expect.objectContaining({ color: 'error', description: expect.stringContaining('newer version') }))
   })
 
-  it('deletes a closed session from the file', async () => {
+  it('removes a deleted session from the file', async () => {
     const services = setup()
     const sessions = [createDefaultSession('Keep'), createDefaultSession('Drop')]
     seedVault(services, sessions)
     services.answerPasswords('correct horse')
     await services.store.open()
 
-    services.workspace.closeSession(sessions[1]!.id)
+    services.workspace.deleteSession(sessions[1]!.id)
     await services.store.flush()
 
     expect(services.vault.storedSessions().map(s => s.title)).toEqual(['Keep'])
+  })
+
+  it('keeps an archived session in the file, with its runs, until it is deleted', async () => {
+    const services = setup()
+    const sessions = [createDefaultSession('Keep'), createDefaultSession('Archive')]
+    const stored = () => services.vault.vaults.get('C:/work.aivault')!
+    seedVault(services, sessions)
+    services.answerPasswords('correct horse')
+    await services.store.open()
+    await services.store.write([{ op: 'putRun', id: 'run-1', sessionId: sessions[1]!.id, startedAt: 1, summary: '{}', data: '{}' }])
+
+    services.workspace.archiveSession(sessions[1]!.id)
+    await services.store.flush()
+    expect(services.vault.storedSessions().map(s => [s.title, typeof s.archivedAt])).toEqual([['Keep', 'undefined'], ['Archive', 'number']])
+    expect(stored().runs.size).toBe(1)
+
+    // Opening the workspace again keeps it in the archive.
+    await services.store.close()
+    services.files.nextOpen = 'C:/work.aivault'
+    expect(await services.store.open()).toBe(true)
+    expect(services.workspace.openSessions.map(s => s.title)).toEqual(['Keep'])
+    expect(services.workspace.archivedSessions.map(s => s.title)).toEqual(['Archive'])
+
+    services.workspace.deleteSession(sessions[1]!.id)
+    await services.store.flush()
+    expect(services.vault.storedSessions().map(s => s.title)).toEqual(['Keep'])
+    expect(stored().runs.size).toBe(0)
   })
 
   it('reports a failed write once and tries again', async () => {
@@ -322,6 +349,34 @@ describe('vault store', () => {
     const { workspace } = await decryptDocument(services.files.disk.get('C:/all.aienc')!, 'export password')
     expect(workspace.sessions.map(s => s.title)).toEqual(['One', 'Two'])
     expect(workspace.sidebars.left).toHaveLength(1)
+  })
+
+  it('exports archived sessions with all of them, and imports them into the archive', async () => {
+    const services = setup()
+    const archived = { ...createDefaultSession('Archived'), archivedAt: 1 }
+    seedVault(services, [createDefaultSession('Open'), archived])
+    services.answerPasswords('correct horse')
+    await services.store.open()
+
+    services.files.nextSave = 'C:/all.json'
+    expect(await services.store.exportSessions('json')).toBe(true)
+    const all = inspectDocument(services.files.disk.get('C:/all.json')!)
+    expect(all.kind === 'json' && all.workspace.sessions.map(s => [s.title, s.archivedAt])).toEqual([['Open', undefined], ['Archived', 1]])
+
+    expect(await services.store.importFile({ name: 'all.json', path: 'C:/all.json' })).toBe(true)
+    expect(services.workspace.openSessions.map(s => s.title)).toEqual(['Open', 'Open'])
+    expect(services.workspace.archivedSessions.map(s => s.title)).toEqual(['Archived', 'Archived'])
+    expect(services.workspace.activeId).toBe(services.workspace.openSessions[1]!.id)
+    expect(services.dialogs.notify).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Imported 2 sessions', description: 'From all.json. 1 of them is in the archive.' }))
+
+    // A file holding only archived sessions leaves the tabs as they are.
+    services.files.nextSave = 'C:/archived.json'
+    expect(await services.store.exportSessions('json', [archived.id])).toBe(true)
+    const shown = services.workspace.activeId
+    expect(await services.store.importFile({ name: 'archived.json', path: 'C:/archived.json' })).toBe(true)
+    expect(services.workspace.activeId).toBe(shown)
+    expect(services.workspace.archivedSessions).toHaveLength(3)
+    expect(services.dialogs.notify).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Imported 1 session', description: 'From archived.json. It is in the archive.' }))
   })
 
   it('changes the password', async () => {

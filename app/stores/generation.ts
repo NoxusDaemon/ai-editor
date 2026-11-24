@@ -4,7 +4,7 @@ import { createBatcher, STREAM_FLUSH_MS } from '~/lib/batch'
 import type { RecalledContext } from '~/lib/flow/context'
 import { assembleMessages, type PreparedSegment } from '~/lib/flow/engine'
 import { renderTemplate } from '~/lib/flow/template'
-import { hasPrompt, planGeneration, type ContinueFrom } from '~/lib/workspace'
+import { hasPrompt, planGeneration, type ContinueFrom, type Session } from '~/lib/workspace'
 import { errorMessage, useServices } from '~/services/container'
 import type { GenerateStats, ModelOption } from '~/services/llm'
 import { useFlowRunStore } from './flowRun'
@@ -191,12 +191,19 @@ export const useGenerationStore = defineStore('generation', () => {
     modelsStatus.value = 'idle'
   })
 
-  // Closing a tab, deleting a segment or opening another file cancels its generation.
-  watch(() => workspace.sessions.flatMap(s => s.flow.nodes.filter(n => n.kind === 'segment').map(n => n.id)), (ids) => {
-    const alive = new Set(ids)
+  const segmentIds = (sessions: Session[]) => sessions.flatMap(s => s.flow.nodes.filter(n => n.kind === 'segment').map(n => n.id))
+
+  // Archiving or deleting a session, deleting a segment or opening another file cancels its generation.
+  watch(() => segmentIds(workspace.openSessions), (ids) => {
+    const open = new Set(ids)
     for (const [id, controller] of controllers) {
-      if (!alive.has(id)) controller.abort()
+      if (!open.has(id)) controller.abort()
     }
+  })
+
+  // An archived session's replies stay, with their stats, for when it is opened again.
+  watch(() => segmentIds(workspace.sessions), (ids) => {
+    const alive = new Set(ids)
     runs.value = Object.fromEntries(Object.entries(runs.value).filter(([id]) => alive.has(id)))
   })
 

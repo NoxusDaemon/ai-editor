@@ -16,6 +16,12 @@ export interface Session {
   /** Model key used by segments that don't choose one. Empty means "whichever model is loaded" (LM Studio), or the server's default. */
   model: string
   flow: Flow
+  /**
+   * When the session was archived (ms since the epoch): it is kept, with its
+   * runs and memory, but has no tab until it is opened from the archive again.
+   * Absent for open sessions.
+   */
+  archivedAt?: number
 }
 
 export const SIDEBAR_SIDES = ['left', 'right'] as const
@@ -60,10 +66,12 @@ export function duplicateSession(session: Session, title: string): Session {
   return { id: crypto.randomUUID(), title, model: session.model, flow: cloneFlow(session.flow) }
 }
 
-/** Next free "Session N" title, never colliding with an existing title. */
-export function nextSessionTitle(sessions: readonly Pick<Session, 'title'>[]): string {
+export const isArchived = (session: Pick<Session, 'archivedAt'>): boolean => session.archivedAt !== undefined
+
+/** Next free "Session N" title, numbered after the open tabs and never colliding with any title, archived ones included. */
+export function nextSessionTitle(sessions: readonly Pick<Session, 'title' | 'archivedAt'>[]): string {
   const taken = new Set(sessions.map(s => s.title))
-  let n = sessions.length + 1
+  let n = sessions.filter(s => !isArchived(s)).length + 1
   while (taken.has(`Session ${n}`)) n++
   return `Session ${n}`
 }

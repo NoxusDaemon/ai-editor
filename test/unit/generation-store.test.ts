@@ -234,7 +234,7 @@ describe('generation store', () => {
     expect(messages().at(-1)!.content).toBe('New answer')
   })
 
-  it('cancels the run when its session is closed', async () => {
+  it('cancels the run when its session is deleted', async () => {
     const { llm, workspace, generation, session, segment } = setup()
     let signal: AbortSignal | undefined
     llm.generate.mockImplementation(async (request) => {
@@ -245,11 +245,28 @@ describe('generation store', () => {
     const sending = generation.send(session.id, segment.id)
     await vi.waitFor(() => expect(llm.generate).toHaveBeenCalled())
     workspace.addSession()
-    workspace.closeSession(session.id)
+    workspace.deleteSession(session.id)
     await sending
 
     expect(signal?.aborted).toBe(true)
     expect(generation.runs[segment.id]).toBeUndefined()
+  })
+
+  it('stops the run when its session is archived, keeping it for when the session is opened again', async () => {
+    const { llm, workspace, generation, session, segment } = setup()
+    let signal: AbortSignal | undefined
+    llm.generate.mockImplementation(async (request) => {
+      signal = request.signal
+      return streamUntilAborted([])(request)
+    })
+
+    const sending = generation.send(session.id, segment.id)
+    await vi.waitFor(() => expect(llm.generate).toHaveBeenCalled())
+    workspace.archiveSession(session.id)
+    await sending
+
+    expect(signal?.aborted).toBe(true)
+    expect(generation.runs[segment.id]!.status).toBe('stopped')
   })
 
   it('remembers the model for new sessions', async () => {

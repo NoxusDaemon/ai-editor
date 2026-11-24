@@ -74,6 +74,12 @@ describe('sessions', () => {
     expect(nextSessionTitle([{ title: 'Session 2' }])).toBe('Session 3')
   })
 
+  it('numbers titles after the open sessions, skipping archived titles', () => {
+    expect(nextSessionTitle([{ title: 'Session 1', archivedAt: 1 }, { title: 'Research' }])).toBe('Session 2')
+    expect(nextSessionTitle([{ title: 'Session 1', archivedAt: 1 }])).toBe('Session 2')
+    expect(nextSessionTitle([{ title: 'Old', archivedAt: 1 }])).toBe('Session 1')
+  })
+
   it('duplicates with fresh ids and independent data', () => {
     const original = createDefaultSession('A', 'model')
     const copy = duplicateSession(original, 'B')

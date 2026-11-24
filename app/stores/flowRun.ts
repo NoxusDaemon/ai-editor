@@ -371,12 +371,17 @@ export const useFlowRunStore = defineStore('flowRun', () => {
   // A different server may have different embedding models.
   watch(() => settings.server, () => embeddings.clear())
 
-  // Closing a tab or opening another file stops its run.
+  // Archiving or deleting a session, or opening another file, stops its run.
+  watch(() => workspace.openSessions.map(s => s.id), (ids) => {
+    const open = new Set(ids)
+    for (const [id, controller] of controllers) {
+      if (!open.has(id)) controller.abort()
+    }
+  })
+
+  // An archived session keeps its latest run and replies for when it is opened again.
   watch(() => workspace.sessions.map(s => s.id), (ids) => {
     const alive = new Set(ids)
-    for (const [id, controller] of controllers) {
-      if (!alive.has(id)) controller.abort()
-    }
     runs.value = Object.fromEntries(Object.entries(runs.value).filter(([id]) => alive.has(id)))
     for (const id of replies.keys()) if (!alive.has(id)) replies.delete(id)
   })

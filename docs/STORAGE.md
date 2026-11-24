@@ -23,7 +23,7 @@ The October plan kept files and added atomic saves, a crash-recovery copy and re
 | TS | `app/services/vault.ts` | The `Vault` service the stores use; `test/unit/fakes.ts` has an in-memory one. |
 | TS | `app/stores/vault.ts` | Which workspace is open; diffs the workspace against what was last written and writes the changed rows; import and export. |
 
-**Tables:** `meta` (format version, active session, snippet sidebars), `sessions` (one JSON row per session, so an edit rewrites one session, not the workspace), `runs` (saved runs, with a small summary column for listing), `memories` (store-memory entries). Deleting a session deletes its runs and memories in the same transaction. Rust stores the JSON as it gets it; the frontend validates it with zod when reading it back, and leaves rows it can't read untouched.
+**Tables:** `meta` (format version, active session, snippet sidebars), `sessions` (one JSON row per session, so an edit rewrites one session, not the workspace; archived sessions stay here, marked by an `archivedAt` field in their JSON), `runs` (saved runs, with a small summary column for listing), `memories` (store-memory entries). Deleting a session deletes its runs and memories in the same transaction. Rust stores the JSON as it gets it; the frontend validates it with zod when reading it back, and leaves rows it can't read untouched.
 
 **Durability:** WAL journal with `synchronous = FULL`, so each committed batch survives a crash or power cut. **Exclusive locking**, so a second window or app instance can't open the same workspace and overwrite it. A failed write is retried every 3 s; closing the workspace or the window asks before giving up on changes that couldn't be written.
 
@@ -49,7 +49,7 @@ On macOS and Linux there is no equivalent: dropped exports are imported from the
 
 ## Import and export
 
-JSON and `.aienc` files (`lib/document.ts`, `lib/crypto.ts`, `lib/schema.ts`) stay as the portable format: export one session or all of them, import into any workspace. Importing with no workspace open creates a new one for it. Imported sessions get new ids, so importing the same file twice gives two copies rather than clashes. Old workspace files import the same way, including the original app's headerless encrypted files.
+JSON and `.aienc` files (`lib/document.ts`, `lib/crypto.ts`, `lib/schema.ts`) stay as the portable format: export one session or all of them (archived ones included, still marked as archived), import into any workspace. Importing with no workspace open creates a new one for it. Imported sessions get new ids, so importing the same file twice gives two copies rather than clashes. Old workspace files import the same way, including the original app's headerless encrypted files.
 
 ## What was removed
 

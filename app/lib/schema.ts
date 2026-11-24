@@ -11,6 +11,10 @@
  * Older files open as a flow with one segment holding their blocks. Within v4 and v5,
  * missing node fields take their defaults, so files written before a field
  * existed still open.
+ *
+ * Sessions may carry `archivedAt` (v5, optional): an archived session has no tab.
+ * It needs no new version: without it a session is open, and versions of the app
+ * that don't know it drop it and show the session as a tab.
  */
 import { z } from 'zod'
 import { sanitizeFlow } from './flow/graph'
@@ -215,7 +219,13 @@ const flowSchema = z.object({
 
 const sidebarsSchema = z.object({ left: snippetItemsSchema, right: snippetItemsSchema })
 
-const sessionSchema = z.object({ id: idSchema, title: z.string(), model: z.string(), flow: flowSchema })
+const sessionSchema = z.object({
+  id: idSchema,
+  title: z.string(),
+  model: z.string(),
+  flow: flowSchema,
+  archivedAt: z.number().int().nonnegative().optional().catch(undefined)
+})
 
 const workspaceFileSchema = z.object({
   format: z.literal(FILE_FORMAT),

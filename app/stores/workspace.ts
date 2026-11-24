@@ -33,6 +33,7 @@ import {
   createSession,
   createSidebars,
   duplicateSession,
+  isArchived,
   moveItem,
   nextSessionTitle,
   type Block,
@@ -64,15 +65,21 @@ interface History {
 /** A node's fields that can be patched; id, kind, key and nesting change through dedicated actions. */
 export type NodePatch = { [K in NodeKind]: Partial<Omit<NodeOf<K>, 'id' | 'kind' | 'parentId' | 'key'>> }[NodeKind]
 
-/** The open sessions (tabs), their flows, the snippet sidebars, and every edit made to them. */
+/** The sessions (open as tabs, or archived), their flows, the snippet sidebars, and every edit made to them. */
 export const useWorkspaceStore = defineStore('workspace', () => {
   const settings = useSettingsStore()
 
+  /** Every session, archived ones included, in tab order. */
   const sessions = ref<Session[]>([createDefaultSession('Session 1', settings.defaultModel)])
   const activeId = ref(sessions.value[0]!.id)
   const sidebars = ref<Sidebars>(createSidebars())
 
-  const activeSession = computed(() => sessions.value.find(s => s.id === activeId.value) ?? sessions.value[0]!)
+  /** The tabs. There is always at least one. */
+  const openSessions = computed(() => sessions.value.filter(s => !isArchived(s)))
+  /** The archive, most recently archived first. */
+  const archivedSessions = computed(() => sessions.value.filter(isArchived).sort((a, b) => b.archivedAt! - a.archivedAt!))
+
+  const activeSession = computed(() => openSessions.value.find(s => s.id === activeId.value) ?? openSessions.value[0]!)
 
   const findSession = (id: string) => sessions.value.find(s => s.id === id)
   const findFlow = (sessionId: string): Flow | undefined => findSession(sessionId)?.flow
@@ -154,8 +161,27 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   // ── Sessions ────────────────────────────────────────────────────────
 
+  /** Shows an open session. Archived ones are opened with `unarchiveSession`. */
   function select(id: string) {
-    if (findSession(id)) activeId.value = id
+    const session = findSession(id)
+    if (session && !isArchived(session)) activeId.value = id
+  }
+
+  /** A new default session at the end of the tabs, shown. */
+  function appendDefaultSession() {
+    const session = createDefaultSession(nextSessionTitle(sessions.value), settings.defaultModel)
+    sessions.value.push(session)
+    activeId.value = session.id
+  }
+
+  /**
+   * After the tab at `index` (among the open ones) closed: shows the tab that
+   * took its place if it was the one shown, or a new session if no tab is left.
+   */
+  function afterTabClosed(id: string, index: number) {
+    const open = openSessions.value
+    if (!open.length) appendDefaultSession()
+    else if (activeId.value === id) activeId.value = open[Math.min(index, open.length - 1)]!.id
   }
 
   /** Opens a new session, from a template or with the default conversation. */
@@ -169,11 +195,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     return session
   }
 
-  /** Adds sessions (e.g. imported ones) after the others and shows the first. */
+  /** Adds sessions (e.g. imported ones, which may be archived) after the others and shows the first open one. */
   function addSessions(added: Session[]) {
     if (!added.length) return
     sessions.value.push(...added)
-    activeId.value = added[0]!.id
+    const shown = added.find(session => !isArchived(session))
+    if (shown) activeId.value = shown.id
   }
 
   function duplicate(id: string): Session | undefined {
@@ -185,18 +212,36 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     return copy
   }
 
-  function closeSession(id: string) {
+  /**
+   * Moves a session's tab to the archive. It keeps everything, undo history
+   * included. Archiving the last tab opens a new session in its place.
+   */
+  function archiveSession(id: string) {
+    const index = openSessions.value.findIndex(s => s.id === id)
+    if (index === -1) return
+    openSessions.value[index]!.archivedAt = Date.now()
+    afterTabClosed(id, index)
+  }
+
+  /** Opens an archived session again, as the last tab, and shows it. */
+  function unarchiveSession(id: string) {
+    const index = sessions.value.findIndex(s => s.id === id)
+    const session = sessions.value[index]
+    if (!session || !isArchived(session)) return
+    delete session.archivedAt
+    sessions.value.push(...sessions.value.splice(index, 1))
+    activeId.value = id
+  }
+
+  /** Deletes a session, open or archived, for good: its runs and memory go with it. */
+  function deleteSession(id: string) {
     const index = sessions.value.findIndex(s => s.id === id)
     if (index === -1) return
+    const openIndex = openSessions.value.findIndex(s => s.id === id)
     histories.delete(id)
-    if (sessions.value.length === 1) {
-      replaceAll([])
-      return
-    }
+    historyVersion.value++
     sessions.value.splice(index, 1)
-    if (activeId.value === id) {
-      activeId.value = sessions.value[Math.min(index, sessions.value.length - 1)]!.id
-    }
+    if (openIndex !== -1) afterTabClosed(id, openIndex)
   }
 
   function renameSession(id: string, title: string) {
@@ -511,12 +556,13 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     sidebars.value[side] = items
   }
 
-  /** Replaces every session. Never leaves the workspace empty. */
+  /** Replaces every session. Never leaves the workspace without a tab. */
   function replaceAll(next: Session[]) {
     histories.clear()
     historyVersion.value++
-    sessions.value = next.length ? next : [createDefaultSession('Session 1', settings.defaultModel)]
-    activeId.value = sessions.value[0]!.id
+    sessions.value = next
+    if (openSessions.value.length) activeId.value = openSessions.value[0]!.id
+    else appendDefaultSession()
   }
 
   /** Replaces everything, e.g. after opening a file. */
@@ -527,6 +573,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   return {
     sessions,
+    openSessions,
+    archivedSessions,
     activeId,
     activeSession,
     sidebars,
@@ -544,7 +592,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     addSession,
     addSessions,
     duplicate,
-    closeSession,
+    archiveSession,
+    unarchiveSession,
+    deleteSession,
     renameSession,
     setModel,
     addBlock,

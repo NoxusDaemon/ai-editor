@@ -36,7 +36,10 @@ Built with Nuxt 4, Nuxt UI 4, Pinia, Vue Flow and Tauri 2. See [docs/FLOWS.md](d
 - **Snippets** – trays of reusable text. Drag a snippet into any prompt and it lands as a word of its own, with a space after it so the next one can follow. Drag text onto a sidebar (from a prompt, a reply or another app) to make it a snippet. Group snippets under named section headings, and switch on Arrange to reorder snippets and headings. Snippets are never sent to the model.
 - **Snippet sidebars** – two more trays at the left and right window edges, shared by every session and saved with the workspace.
 - **Side panels** – the run panel and both snippet sidebars work the same way: drag the inner edge to resize (double-click it for the default width; widths are remembered), pin one open beside the canvas, or unpin it to fold it to a labelled rail that slides the panel in when you point at or click it.
-- **Sessions** – one tab per conversation. Double-click or press F2 to rename, right-click to duplicate, middle-click to close. Hovering over a tab while dragging text switches to it.
+- **Sessions** – one tab per conversation. Double-click or press F2 to rename, right-click to duplicate, archive or delete. Hovering over a tab while dragging text switches to it.
+  - **Archive** – closing a tab (its ×, a middle-click, or Delete) archives the session instead of deleting it. It keeps its flow, saved runs, memory and undo history, and just leaves the tab bar. Archiving stops a run that is going on in it. Archiving the last tab opens a new session in its place.
+  - The archive button at the right end of the tabs shows how many sessions are archived and lists them, most recently archived first (with a filter once there are more than six). Click one to open it again as the last tab, or delete it from there.
+  - **Deleting** a session (right-click › Delete, Shift + Delete, or from the archive) removes it with its runs and memory, after asking if it holds anything you made.
 - **Streaming replies** – in a segment, Send (Ctrl/⌘ + Enter) runs the flow up to it, so it gets exactly what a run gives it: the conversation from the segments before it, what the paths that meet there produced, variables, memory and knowledge. Steps before it reuse their earlier replies when nothing they are sent has changed. The reply goes into the last assistant block: an empty one is filled in, and one with text is carried on, so Stop then Send continues the same reply. A new block is added only when the conversation ends with your message. Stop at any time and keep the partial text. Reply blocks also have Regenerate, and Continue from the caret (Ctrl/⌘ + Shift + Enter), which keeps the text before the caret and writes the rest again. Reasoning ("thinking") output is shown separately and never saved. Tokens per second are shown when it finishes.
 - **Model servers** – choose in Settings where replies come from:
   - **LM Studio**, through its own SDK: "any loaded model" when none is chosen, and Continue carries a reply on with the model's own prompt template.
@@ -48,8 +51,8 @@ Built with Nuxt 4, Nuxt UI 4, Pinia, Vue Flow and Tauri 2. See [docs/FLOWS.md](d
   - Only one window or program can have a workspace open at a time.
   - File → Change password re-encrypts it.
 - **Nothing remembered** – the app keeps no list of recent files and never reopens one by itself: open the workspace, or drop it on the window, each time you start. Closing it (File → Close workspace) goes back to the start screen.
-- **Import and export** – export the current session or all of them as JSON or as a password-encrypted `.aienc` file, and import those into any workspace (File menu, or drop the file on the window). Workspace files from earlier versions of the app import the same way.
-- **Safety nets** – confirmation before deleting a session with content. If writing fails, the app says so, keeps trying, and asks before closing without the last changes. Text copied from the app is cleared off the clipboard when the app quits, unless something else has been copied since.
+- **Import and export** – export the current session or all of them as JSON or as a password-encrypted `.aienc` file, and import those into any workspace (File menu, or drop the file on the window). Exporting all sessions includes the archived ones, which import into the archive. Workspace files from earlier versions of the app import the same way.
+- **Safety nets** – closing a tab only archives its session, and there is a confirmation before deleting a session with content. If writing fails, the app says so, keeps trying, and asks before closing without the last changes. Text copied from the app is cleared off the clipboard when the app quits, unless something else has been copied since.
 - Light and dark themes, keyboard shortcuts, works offline.
 
 ### Keyboard shortcuts
@@ -64,7 +67,7 @@ Built with Nuxt 4, Nuxt UI 4, Pinia, Vue Flow and Tauri 2. See [docs/FLOWS.md](d
 | Write pending changes now (they are written as you go anyway) | Ctrl/⌘ + S |
 | Open a workspace | Ctrl/⌘ + O |
 | New session | Ctrl/⌘ + T |
-| Rename / close focused tab | F2 / Delete |
+| Rename / archive / delete the focused tab | F2 / Delete / Shift + Delete |
 
 ## Getting started
 
@@ -165,7 +168,7 @@ Data flows one way: components read store state and call store actions; stores u
 
 A workspace is a SQLCipher 4 database (`.aivault`). The whole file is encrypted, page by page, with SQLCipher's defaults: AES-256-CBC with an HMAC-SHA512 on every page, keyed by PBKDF2-HMAC-SHA512 (256,000 iterations) of the password. Nothing in it is readable without the password, not even which tables it has. Any SQLCipher 4 tool can open it with the password.
 
-- It holds a row per session (its flow as JSON) and the snippet sidebars. The app writes only what changed, each batch in one transaction, with the write-ahead log synced to disk on every commit.
+- It holds a row per session, open or archived (its flow as JSON), and the snippet sidebars. The app writes only what changed, each batch in one transaction, with the write-ahead log synced to disk on every commit.
 - The file is opened in exclusive locking mode, so a second window or program can't open it at the same time and overwrite it.
 - The app reaches it through a few typed commands (`vault_open`, `vault_write`, …; see `src-tauri/src/lib.rs`), never raw SQL. The password goes to SQLCipher when the file is opened or created and is not kept by the app.
 - SQLCipher is built from source with its LibTomCrypt crypto provider (`src-tauri/sqlcipher`), so building needs only a C compiler.
@@ -176,7 +179,9 @@ Sessions are exported as JSON:
 { "format": "ai-editor", "version": 5, "sessions": [{ "id": "…", "title": "…", "model": "…", "flow": { "settings": {}, "nodes": [], "edges": [] } }], "sidebars": { "left": [], "right": [] } }
 ```
 
-or encrypted (`.aienc`): an `AIEDITOR` header recording the format version and PBKDF2 iteration count, followed by a random salt, IV and the AES-256-GCM ciphertext of that JSON. The header is authenticated, so tampering is detected. Keys are derived with PBKDF2-SHA256 at 600,000 iterations (OWASP 2023).
+An archived session also has `"archivedAt"`: when it was archived, in milliseconds since 1970. Open sessions leave it out, so the field needed no new format version; versions of the app from before the archive ignore it and show archived sessions as tabs. A workspace's session rows hold the same session JSON.
+
+Exports are either that JSON or encrypted (`.aienc`): an `AIEDITOR` header recording the format version and PBKDF2 iteration count, followed by a random salt, IV and the AES-256-GCM ciphertext of that JSON. The header is authenticated, so tampering is detected. Keys are derived with PBKDF2-SHA256 at 600,000 iterations (OWASP 2023).
 
 Workspace files from earlier versions of the app (JSON, `.aienc`, and the original app's headerless encrypted files) import as sessions. Node fields missing from a file take their defaults, and damaged flows are repaired on load: references to missing groups, edges that break the rules and duplicate keys are fixed.
 
