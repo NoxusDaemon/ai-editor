@@ -13,7 +13,7 @@ Click a node on the canvas to zoom into it and edit it at full size. A segment o
 | **Condition** | Takes the first case whose expression is true. | one per case, *Else* |
 | **Loop** | Repeats a path a number of times, once per item in a list, or while an expression is true (with a safety limit). Connect the end of the path back to the loop. Count and for-each loops can run every iteration at the same time. | *Each time* (*Each, at once*), *Done* |
 | **Set variables** | Sets `vars.<name>` from expressions, e.g. a state machine's state, counters, or lists you build up. Switched to **Constants**, it isn't a step: see [Constants](#constants). | next (none as constants) |
-| **Ask user** | Pauses and asks whoever is running the flow (human in the loop). Declining stops the run. | next |
+| **Ask user** | Pauses and asks whoever is running the flow (human in the loop). The question can use Markdown and scrolls when it is long. Declining stops the run. | next |
 | **Recall** | Reads a store memory: the latest entries, or the most relevant to a query (keyword or by meaning). Its output is the list of entries. | next |
 | **Remember** | Writes to a store memory: adds an entry, replaces every entry, or forgets entries that mention something. | next |
 | **End** | Finishes the run with a result (`{{last}}` by default). | none |
@@ -31,7 +31,7 @@ An output can lead to several places: connect it again to add another path. Remo
 - **Model, temperature, max tokens**: each segment can pick its own model, or inherit one from its group or the flow. A small, fast model can classify while a larger one writes the answer.
 - **Sees**: the whole conversation, the last *n* messages, or nothing (isolated: only its own messages).
 - **Setup only**: the segment runs, but neither its messages nor its reply stay in the conversation. Its output is still available to later steps as `{{nodes.<key>.output}}`. Use it for planning, query rewriting, classification and critique steps.
-- **Structured output**: a JSON Schema the reply must match. LM Studio constrains generation to it where the model supports that, and the schema is also described in the system prompt. Replies are parsed (a ```` ```json ```` fence or surrounding prose is fine) and validated. If a reply doesn't match, the model is shown the problems and asked again, up to *Retries* times. The parsed value is the output, so conditions can read fields, e.g. `nodes.classify.output.category`.
+- **Structured output**: a JSON Schema the reply must match. The server constrains generation to it where it supports that (LM Studio does; an OpenAI-compatible server gets it as `response_format`), and the schema is also described in the system prompt. Replies are parsed (a ```` ```json ```` fence or surrounding prose is fine) and validated. If a reply doesn't match, the model is shown the problems and asked again, up to *Retries* times. The parsed value is the output, so conditions can read fields, e.g. `nodes.classify.output.category`.
 - **Save as variable** also stores the output in `vars.<name>`.
 - **Store memories**: for each store, *Reads* (its entries go into this segment's prompt, the same as connecting it to the segment) and *Writes* (the segment's output is added as an entry).
 - **Several connections into it**: it waits for the paths and, by default, gets a message listing what each produced, so it can compare, rank, pick or classify them, or score each one for a condition to branch on (see below).
@@ -89,7 +89,7 @@ Its output is ready for a **Condition** right after it:
 | `nodes.<key>.output.ranking` | The path names, best first (a tie keeps the paths' order) |
 
 - **Loops at the same time**: switch on *Run every iteration at the same time* on a count or for-each loop. Each iteration gets its own copy of the run (`{{loop.item}}`, `{{loop.index}}`, `{{loop.total}}` as usual); connect the end of *Each, at once* back to the loop. It waits for every iteration, then goes down *Done* with their results as its output, a list in iteration order.
-- **Model calls at once** (flow settings, default 4) limits how many replies are generated at the same time across all paths. LM Studio queues requests a loaded model can't take yet; loading a model with more parallel predictions lets it answer several at once.
+- **Model calls at once** (flow settings, default 4) limits how many replies are generated at the same time across all paths. The server queues requests it can't take yet; in LM Studio, loading a model with more parallel predictions lets it answer several at once.
 - **If a path fails**, the others are stopped and the run fails, unless the failing segment has an *On error* path. **End** finishes the whole run, stopping any other paths.
 - Questions from Ask nodes on different paths are asked one at a time.
 - Inside a path, `{{branch.name}}` (the key of its first step), `{{branch.index}}` and `{{branch.total}}` say which one it is.
@@ -110,7 +110,7 @@ Drag a node onto a group to put it inside, and drag it out to take it out. Selec
 | --- | --- |
 | **Notes** | Fixed text (templated), such as facts about the user, a persona, or a style guide. |
 | **Recent messages** | The last *n* messages of the conversation. Useful for isolated segments, such as a summariser. |
-| **Store** | Entries written during runs. Injects the most recent entries or the most relevant ones (BM25 against a query, or the segment's question when the query comes out empty). With *Keep entries between runs* on, entries are saved in the workspace file, so they're encrypted with it, and they're there next time: long-term memory. |
+| **Store** | Entries written during runs. Injects the most recent entries or the most relevant ones (BM25 against a query, or the segment's question when the query comes out empty). With *Keep entries between runs* on, entries are saved in the workspace file, so they're encrypted with it, and they're there next time: long-term memory. A segment with a schema writes its output as readable lines (`Mood: calm`, `Topics: tea, rain`, nested fields indented) instead of JSON. A single field wrapping a list (`{"items": [...]}`) is dropped, and each item in the list becomes its own entry, so each can be recalled on its own. This saves tokens and reads better to the model; so does a placeholder for an object in a Remember step's text. Saved entries can be edited or removed in the memory's editor, even while a run is going: a run applies only the entries it added or forgot, so it doesn't undo edits made meanwhile. Entries saved as JSON before this can be rewritten as readable text with one click. A store keeps at most 1000 entries; past that the oldest are dropped, and the step that wrote the new one says so. |
 
 A store is read and written in three ways:
 
@@ -130,7 +130,7 @@ To see where memory and knowledge go, zoom into a segment: a marker sits at the 
 - **Chunks**: documents are split at paragraphs, then lines, sentences and words, into chunks of about *Size* characters, with *Overlap* characters repeated between neighbours.
 - **Search**:
   - *Keyword*: BM25. Works offline with no extra model.
-  - *Semantic*: cosine similarity of embeddings from an LM Studio embedding model. Vectors are cached, so unchanged documents aren't embedded again.
+  - *Semantic*: cosine similarity of embeddings from an embedding model on the model server (LM Studio or an OpenAI-compatible API). Vectors are cached, so unchanged documents aren't embedded again.
   - *Hybrid*: both rankings, combined with reciprocal rank fusion.
 - **Passages**: the top *k* above *Min score*. *Prefer varied passages* uses maximal marginal relevance to skip near-duplicates.
 - **Search for**: a template, `{{input}}` by default. If it comes out empty, for example with no run input, the segment's own question (its last user message) is searched for instead. Better retrieval usually comes from a setup segment that rewrites the question first: `{{nodes.rewrite.output.query}}`.
@@ -179,6 +179,8 @@ Expressions support:
 They are interpreted, not run as JavaScript (the CSP forbids `eval`, and flows can come from files). They can only read the values above and call the functions listed. Missing values read as `null` rather than failing. `==` compares numbers with numeric strings (`1 == "1"`), and empty strings, lists and objects count as false.
 
 A template that is a single placeholder, such as `{{nodes.extract.output}}` in End's result, keeps its value's type (for example JSON).
+
+In text, a placeholder for a list of texts (a Recall step's entries, say) reads as a bulleted list, one `- ` item per entry; other lists and objects read as JSON (use `join(...)` for another layout). Where paths meet, and when paths are scored, each path's output is shown to the model as readable `Field: value` lines rather than JSON.
 
 The **Variables** button in a node's editor lists what's available. Drag an item into a message, or click it to copy.
 
@@ -233,7 +235,7 @@ Start a new session from a template (the ⌄ next to + in the tabs, or **Templat
 
 ## Under the hood
 
-The engine is pure TypeScript with no Vue or I/O. LM Studio, embeddings and the Ask dialog are passed in, so it is fully unit-tested.
+The engine is pure TypeScript with no Vue or I/O. The model server, embeddings and the Ask dialog are passed in, so it is fully unit-tested.
 
 | File | What it holds |
 | --- | --- |

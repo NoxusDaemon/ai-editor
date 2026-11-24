@@ -95,7 +95,7 @@
       </UFormField>
       <UFormField
         label="Model calls at once"
-        help="The most replies generated at the same time, across every path running at once. LM Studio queues what a loaded model can't take yet; a model loaded with more parallel predictions answers several at once."
+        help="The most replies generated at the same time, across every path running at once. The server queues what it can't take yet; in LM Studio, a model loaded with more parallel predictions answers several at once."
       >
         <UInput
           type="number"

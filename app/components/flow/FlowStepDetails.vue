@@ -26,6 +26,18 @@
       {{ step.detail }}
     </p>
     <p
+      v-for="warning in step.warnings"
+      :key="warning"
+      class="flex gap-1.5 rounded bg-warning/10 px-2 py-1.5 text-warning"
+      data-testid="step-warning"
+    >
+      <UIcon
+        name="i-lucide-triangle-alert"
+        class="mt-0.5 size-3.5 shrink-0"
+      />
+      <span>{{ warning }}</span>
+    </p>
+    <p
       v-if="step.error"
       class="rounded bg-error/10 px-2 py-1.5 whitespace-pre-wrap text-error"
     >

@@ -22,7 +22,7 @@
         <span
           class="truncate"
           :title="generation.modelsError ?? undefined"
-        >{{ generation.modelsError ? 'LM Studio unreachable' : `${options.length} ${kind === 'embedding' ? 'embedding ' : ''}models in LM Studio` }}</span>
+        >{{ generation.modelsError ? `${settings.serverName} unreachable` : `${options.length} ${kind === 'embedding' ? 'embedding ' : ''}models ${settings.usesOpenAi ? 'on' : 'in'} ${settings.serverName}` }}</span>
         <UButton
           icon="i-lucide-refresh-cw"
           label="Refresh"
@@ -40,16 +40,17 @@
 <script setup lang="ts">
 const props = withDefaults(defineProps<{
   modelValue: string
-  /** What an empty value means, e.g. "Inherit: qwen3-8b". */
+  /** What an empty value means, e.g. "Inherit: qwen3-8b". Defaults to the server's own meaning. */
   emptyLabel?: string
   kind?: 'llm' | 'embedding'
 }>(), {
-  emptyLabel: 'Any loaded model',
+  emptyLabel: undefined,
   kind: 'llm'
 })
 const emit = defineEmits<{ 'update:modelValue': [model: string] }>()
 
 const generation = useGenerationStore()
+const settings = useSettingsStore()
 
 // Empty strings are not valid list values, so "any model" gets a sentinel.
 const ANY = '__any__'
@@ -58,7 +59,7 @@ const selected = computed(() => props.modelValue || ANY)
 const options = computed(() => props.kind === 'embedding' ? generation.embeddingModels : generation.models)
 
 const items = computed(() => {
-  const list = [{ label: props.emptyLabel, value: ANY }, ...options.value]
+  const list = [{ label: props.emptyLabel ?? settings.anyModelLabel, value: ANY }, ...options.value]
   if (props.modelValue && !options.value.some(m => m.value === props.modelValue)) {
     list.push({ label: props.modelValue, value: props.modelValue })
   }

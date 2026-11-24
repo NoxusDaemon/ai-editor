@@ -7,6 +7,9 @@
 // Exports and imports of JSON and `.aienc` files go through the fs plugin and
 // `write_file_atomic`. The clipboard plugin keeps text copied from the app out
 // of clipboard history and clears it on quit.
+//
+// Requests to model servers on this computer go through `local_http.rs`, so
+// those servers needn't allow other origins (CORS).
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -21,8 +24,10 @@ use tauri_plugin_fs::FsExt;
 
 #[cfg(windows)]
 mod dropped;
+mod local_http;
 mod vault;
 
+use local_http::{LocalHttp, local_http_cancel, local_http_send};
 use vault::{Contents, Op, Probe, RunSummary, Vault, VaultError};
 
 // The SQLCipher library libsqlite3-sys links against is built by this crate.
@@ -330,6 +335,8 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(VaultState::default())
         .setup(|app| {
+            use tauri::Manager;
+            app.manage(LocalHttp::new()?);
             forget_remembered_files(app);
             Ok(listen_for_drops(app)?)
         })
@@ -343,7 +350,9 @@ pub fn run() {
             vault_write,
             vault_runs,
             vault_run,
-            vault_change_password
+            vault_change_password,
+            local_http_send,
+            local_http_cancel
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI Editor");

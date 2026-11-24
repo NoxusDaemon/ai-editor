@@ -160,7 +160,7 @@
         <UFormField
           v-if="node.search !== 'keyword'"
           label="Embedding model"
-          :error="node.embeddingModel ? undefined : 'Choose an embedding model loaded in LM Studio.'"
+          :error="node.embeddingModel ? undefined : 'Choose an embedding model on the model server.'"
         >
           <ModelSelect
             :model-value="node.embeddingModel"
@@ -294,7 +294,7 @@ const testError = ref<string | null>(null)
 
 const SEARCH_HELP: Record<SearchMode, string> = {
   keyword: 'Matches words. Works offline with no extra model.',
-  semantic: 'Matches meaning, using an embedding model in LM Studio.',
+  semantic: 'Matches meaning, using an embedding model on the model server.',
   hybrid: 'Both, combined with reciprocal rank fusion. Usually the best.'
 }
 

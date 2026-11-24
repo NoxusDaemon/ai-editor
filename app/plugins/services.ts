@@ -4,7 +4,9 @@ import PromptModal from '~/components/PromptModal.vue'
 import { createClipboard } from '~/services/clipboard'
 import { provideServices } from '~/services/container'
 import { createFileSystem } from '~/services/files'
-import { createLmStudioProvider } from '~/services/llm'
+import { createLlmProvider } from '~/services/llm'
+import { appFetch } from '~/services/localHttp'
+import { normaliseOpenAiUrl } from '~/services/openai'
 import { createTauriVault } from '~/services/vault'
 
 const NOTICE_ICONS = {
@@ -26,7 +28,17 @@ export default defineNuxtPlugin(() => {
   provideServices({
     vault: createTauriVault(),
     files: createFileSystem(),
-    llm: createLmStudioProvider(() => settings.lmStudioUrl),
+    llm: createLlmProvider(() => {
+      const openAiUrl = normaliseOpenAiUrl(settings.openAiUrl)
+      return {
+        kind: settings.serverKind,
+        lmStudioUrl: settings.lmStudioUrl,
+        openAiUrl,
+        // Only the key entered for this address.
+        apiKey: useVaultStore().apiKeys[openAiUrl] ?? '',
+        allowRemote: settings.allowRemote
+      }
+    }, appFetch),
     dialogs: {
       askPassword: async request => (await passwordModal.open(request).result) ?? null,
       confirm: async request => (await confirmModal.open(request).result) ?? false,
@@ -43,6 +55,13 @@ export default defineNuxtPlugin(() => {
       },
       notify: ({ color = 'info', ...notice }) => toast.add({ ...notice, color, icon: NOTICE_ICONS[color] })
     },
-    clipboard: createClipboard()
+    clipboard: createClipboard(),
+    page: {
+      reload: async () => {
+        // A reload doesn't wait for the usual short delay before writing.
+        await useVaultStore().flush()
+        window.location.reload()
+      }
+    }
   })
 })

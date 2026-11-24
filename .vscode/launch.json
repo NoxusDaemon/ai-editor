@@ -1,0 +1,106 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      // `tauri dev`, as `bun run dev`: Vue changes hot reload, Rust changes rebuild and
+      // restart the app. On Windows it also attaches to the WebView, so breakpoints in
+      // Vue and TS files work. Needs no extra extensions.
+      "name": "Tauri: dev",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/node_modules/@tauri-apps/cli/tauri.js",
+      "args": ["dev"],
+      "console": "integratedTerminal",
+      // The CLI is not what we debug, nor the Nuxt dev server it starts.
+      "autoAttachChildProcesses": false,
+      "windows": {
+        "env": {
+          // Opens the WebView2 DevTools port that "Tauri: WebView (Windows)" attaches to.
+          // This variable replaces the arguments wry gives WebView2, so they are repeated.
+          "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--remote-debugging-port=9222 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+        },
+        // Attach once cargo starts the app: "Running `target\debug\ai-editor.exe`".
+        "serverReadyAction": {
+          "pattern": "Running.*`target",
+          "action": "startDebugging",
+          "name": "Tauri: WebView (Windows)",
+          "killOnServerStop": true
+        }
+      },
+      "presentation": { "group": "1-tauri", "order": 1 }
+    },
+    {
+      // Native debugging of the Rust side. Needs the C/C++ extension (ms-vscode.cpptools).
+      // Builds with cargo and starts the Nuxt dev server first (task `debug: prepare`),
+      // so Vue changes hot reload; Rust changes need a restart (Ctrl+Shift+F5).
+      "name": "Tauri: Rust (Windows)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/src-tauri/target/debug/ai-editor.exe",
+      "cwd": "${workspaceFolder}/src-tauri",
+      "environment": [
+        {
+          "name": "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+          "value": "--remote-debugging-port=9222 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+        }
+      ],
+      "preLaunchTask": "debug: prepare",
+      "presentation": { "group": "1-tauri", "order": 3 }
+    },
+    {
+      // As above, with CodeLLDB (vadimcn.vscode-lldb). WebKit has no DevTools port for
+      // VS Code, so debug the frontend with the window's own DevTools.
+      "name": "Tauri: Rust (macOS/Linux)",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/src-tauri/target/debug/ai-editor",
+      "cwd": "${workspaceFolder}/src-tauri",
+      "sourceLanguages": ["rust"],
+      "preLaunchTask": "debug: prepare",
+      "presentation": { "group": "1-tauri", "order": 4 }
+    },
+    {
+      // Started by "Tauri: dev" and "Tauri: Rust + WebView (Windows)". Hidden because on
+      // its own it waits for a window that was started with the DevTools port.
+      "name": "Tauri: WebView (Windows)",
+      "type": "msedge",
+      "request": "attach",
+      "useWebView": true,
+      "port": 9222,
+      "urlFilter": "http://localhost:3000/*",
+      // Attach again when the app restarts after a Rust rebuild.
+      "restart": true,
+      // Vite serves app/ at /_nuxt/.
+      "webRoot": "${workspaceFolder}/app",
+      "pathMapping": {
+        "/_nuxt/": "${workspaceFolder}/app/"
+      },
+      "skipFiles": ["**/node_modules/**"],
+      "presentation": { "hidden": true }
+    },
+    {
+      // Debugs the test file open in the editor. To debug a single test, use the
+      // Testing view from the Vitest extension.
+      "name": "Vitest: current file",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/node_modules/vitest/vitest.mjs",
+      // No timeouts, so pausing on a breakpoint doesn't fail the test.
+      "args": ["run", "${relativeFile}", "--testTimeout=0", "--hookTimeout=0"],
+      "autoAttachChildProcesses": true,
+      "smartStep": true,
+      "skipFiles": ["<node_internals>/**", "**/node_modules/**"],
+      "console": "integratedTerminal",
+      "presentation": { "group": "2-test" }
+    }
+  ],
+  "compounds": [
+    {
+      // Breakpoints in Rust and in Vue/TS in one session. Needs the C/C++ extension.
+      "name": "Tauri: Rust + WebView (Windows)",
+      "configurations": ["Tauri: Rust (Windows)", "Tauri: WebView (Windows)"],
+      "stopAll": true,
+      "presentation": { "group": "1-tauri", "order": 2 }
+    }
+  ]
+}

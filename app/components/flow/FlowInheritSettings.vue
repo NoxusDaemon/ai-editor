@@ -6,7 +6,7 @@
     >
       <ModelSelect
         :model-value="node.model"
-        :empty-label="`Inherit · ${inherited.model || 'any loaded model'}`"
+        :empty-label="`Inherit · ${inherited.model || serverSettings.anyModelLabel.toLowerCase()}`"
         class="w-full"
         data-testid="node-model"
         @update:model-value="model => update({ model })"
@@ -92,6 +92,7 @@ const props = defineProps<{
 }>()
 
 const workspace = useWorkspaceStore()
+const serverSettings = useSettingsStore()
 
 /** What the node gets if it sets nothing itself: the settings of where it sits. */
 const inherited = computed(() => {

@@ -1,0 +1,46 @@
+{
+  // ESLint (with @nuxt/eslint's stylistic rules) formats JS, TS and Vue.
+  "[javascript]": { "editor.defaultFormatter": "dbaeumer.vscode-eslint" },
+  "[typescript]": { "editor.defaultFormatter": "dbaeumer.vscode-eslint" },
+  "[vue]": { "editor.defaultFormatter": "dbaeumer.vscode-eslint" },
+  "eslint.format.enable": true,
+  "editor.codeActionsOnSave": {
+    "source.fixAll.eslint": "explicit"
+  },
+  "prettier.enable": false,
+
+  // The project's TypeScript, not the one bundled with VS Code.
+  "typescript.tsdk": "node_modules/typescript/lib",
+  "typescript.enablePromptUseWorkspaceTsdk": true,
+
+  // Tailwind IntelliSense for Nuxt UI, including classes inside `ui` props.
+  "files.associations": {
+    "*.css": "tailwindcss"
+  },
+  "editor.quickSuggestions": {
+    "strings": "on"
+  },
+  "tailwindCSS.classAttributes": ["class", "ui"],
+  "tailwindCSS.experimental.classRegex": [
+    ["ui:\\s*{([^)]*)\\s*}", "(?:'|\"|`)([^']*)(?:'|\"|`)"]
+  ],
+
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer",
+    "editor.formatOnSave": true
+  },
+  "rust-analyzer.linkedProjects": ["src-tauri/Cargo.toml"],
+  // CI runs clippy with -D warnings, so show its lints while editing.
+  "rust-analyzer.check.command": "clippy",
+
+  "npm.packageManager": "bun",
+  "files.eol": "\n",
+  "files.watcherExclude": {
+    "**/src-tauri/target/**": true,
+    "**/.output/**": true,
+    "**/.data/**": true
+  },
+  "search.exclude": {
+    "**/bun.lock": true
+  }
+}

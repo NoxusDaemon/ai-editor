@@ -64,7 +64,7 @@ export const useGenerationStore = defineStore('generation', () => {
       modelsError.value = null
       modelsStatus.value = 'ready'
     } catch (error) {
-      modelsError.value = `Could not reach LM Studio. ${errorMessage(error)}`
+      modelsError.value = `Could not list ${settings.serverName}'s models. ${errorMessage(error)}`
       modelsStatus.value = 'error'
     }
   }
@@ -114,11 +114,13 @@ export const useGenerationStore = defineStore('generation', () => {
     }, STREAM_FLUSH_MS)
 
     /** The segment's turn in the run: its own messages up to the reply, after what the run gives it. */
-    const finish = async (prepared: PreparedSegment, signal: AbortSignal) => {
+    const finish = async (prepared: PreparedSegment, signal: AbortSignal, stream: (delta: { text?: string, reasoning?: string }) => void) => {
       run.recalled = prepared.recalled
       const own = plan.messages.map(message => ({ ...message, content: renderTemplate(message.content, prepared.scope) }))
       const { temperature, maxTokens } = prepared.settings
       model = prepared.settings.model
+      // The run panel shows the reply too, e.g. full-size while it is written.
+      if (plan.prefill) stream({ text: plan.prefill })
       run.stats = await llm.generate({
         model,
         messages: assembleMessages(prepared, own),
@@ -128,10 +130,12 @@ export const useGenerationStore = defineStore('generation', () => {
         signal,
         onText: (delta) => {
           text += delta
+          stream({ text: delta })
           batcher.schedule()
         },
         onReasoning: (delta) => {
           reasoning += delta
+          stream({ reasoning: delta })
           batcher.schedule()
         }
       })
@@ -180,7 +184,7 @@ export const useGenerationStore = defineStore('generation', () => {
   }
 
   // A different server has different models.
-  watch(() => settings.lmStudioUrl, () => {
+  watch(() => settings.server, () => {
     models.value = []
     embeddingModels.value = []
     modelsError.value = null

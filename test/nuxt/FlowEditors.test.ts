@@ -2,6 +2,7 @@ import { enableAutoUnmount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import FlowConditionEditor from '~/components/flow/FlowConditionEditor.vue'
 import FlowLoopEditor from '~/components/flow/FlowLoopEditor.vue'
+import FlowMemoryEditor from '~/components/flow/FlowMemoryEditor.vue'
 import FlowMarkedText from '~/components/flow/FlowMarkedText.vue'
 import FlowNodeFocus from '~/components/flow/FlowNodeFocus.vue'
 import FlowSetEditor from '~/components/flow/FlowSetEditor.vue'
@@ -151,6 +152,33 @@ describe('flow editors', () => {
     expect(workspace.findSegment(session.id, segment.id)!.memoryWrites).toEqual([facts.id])
     await toggle(wrapper, `reads-${facts.key}`)
     expect(flow().edges.some(e => e.source === facts.id)).toBe(false)
+  })
+
+  it('edits a saved memory entry in place, and forgets one cleared', async () => {
+    const { workspace, session, node } = setup()
+    const facts = node('memory')
+    workspace.updateNode(session.id, facts.id, { memory: 'store', entries: ['Likes tea', 'Lives in York'] })
+    const wrapper = await mountInApp(FlowMemoryEditor, { sessionId: session.id, node: workspace.findNode(session.id, facts.id, 'memory')! })
+    const entries = () => workspace.findNode(session.id, facts.id, 'memory')!.entries
+
+    const [first, second] = wrapper.findAll('[data-testid=memory-entry] textarea, textarea[data-testid=memory-entry]')
+    await second!.setValue('Lives in Leeds')
+    expect(entries()).toEqual(['Likes tea', 'Lives in Leeds'])
+    await first!.setValue('')
+    await first!.trigger('blur')
+    expect(entries()).toEqual(['Lives in Leeds'])
+  })
+
+  it('turns memory entries saved as JSON into readable text', async () => {
+    const { workspace, session, node } = setup()
+    const facts = node('memory')
+    workspace.updateNode(session.id, facts.id, { memory: 'store', entries: ['{"mood":"calm"}', 'Plain'] })
+    const wrapper = await mountInApp(FlowMemoryEditor, { sessionId: session.id, node: workspace.findNode(session.id, facts.id, 'memory')! })
+
+    const button = wrapper.get('[data-testid=readable-entries]')
+    expect(button.text()).toContain('1 JSON entry')
+    await button.trigger('click')
+    expect(workspace.findNode(session.id, facts.id, 'memory')!.entries).toEqual(['Mood: calm', 'Plain'])
   })
 
   it('runs a loop’s iterations at the same time when asked', async () => {

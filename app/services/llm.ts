@@ -1,11 +1,17 @@
 /**
- * LLM access via LM Studio's SDK. The SDK is loaded lazily (it is large) and a
- * single client is shared across the app; it is replaced if the server URL
- * changes or a request fails. Several requests can run at once (parallel flow
- * branches), so a replaced client is only closed once nothing uses it.
+ * LLM access, from one of two kinds of server chosen in Settings: LM Studio
+ * through its own SDK, or any server with an OpenAI-compatible API (`openai.ts`).
+ *
+ * LM Studio's SDK is loaded lazily (it is large) and a single client is shared
+ * across the app; it is replaced if the server URL changes or a request fails.
+ * Several requests can run at once (parallel flow branches), so a replaced
+ * client is only closed once nothing uses it.
  */
 import type { LMStudioClient } from '@lmstudio/sdk'
 import type { ChatMessage, GenerateStats } from '~/lib/blocks'
+import { isLocalAddress } from '~/lib/network'
+import type { Fetch } from './localHttp'
+import { createOpenAiProvider, normaliseOpenAiUrl } from './openai'
 
 export type { GenerateStats }
 
@@ -15,7 +21,7 @@ export interface ModelOption {
 }
 
 export interface GenerateRequest {
-  /** Model key; empty uses whichever model LM Studio has loaded. */
+  /** Model key; empty uses whichever model LM Studio has loaded, or an OpenAI-compatible server's default (the first it lists if it requires a name). */
   model: string
   messages: ChatMessage[]
   signal: AbortSignal
@@ -36,6 +42,52 @@ export interface LlmProvider {
   generate(request: GenerateRequest): Promise<GenerateStats>
   /** One vector per text, in order. */
   embed(model: string, texts: string[], signal?: AbortSignal): Promise<number[][]>
+}
+
+/** Which kind of server replies come from. */
+export type ServerKind = 'lmstudio' | 'openai'
+
+export interface ServerSettings {
+  kind: ServerKind
+  /** LM Studio's WebSocket URL; empty for the default. */
+  lmStudioUrl: string
+  /** The OpenAI-compatible API's base URL. */
+  openAiUrl: string
+  /** The OpenAI-compatible server's API key; empty sends none. */
+  apiKey: string
+  /** Servers on other computers may be used, not just this one. */
+  allowRemote: boolean
+}
+
+/** The chosen server's address, normalised. Empty if an OpenAI-compatible API has none yet. */
+export function serverAddress(settings: Pick<ServerSettings, 'kind' | 'lmStudioUrl' | 'openAiUrl'>): string {
+  return settings.kind === 'openai' ? normaliseOpenAiUrl(settings.openAiUrl) : normaliseServerUrl(settings.lmStudioUrl)
+}
+
+/**
+ * Sends each request to the kind of server chosen at the time, unless it is
+ * on another computer and remote servers aren't allowed. (The window's
+ * security policy blocks those connections too; see `plugins/connections.ts`.)
+ */
+export function createLlmProvider(getSettings: () => ServerSettings, fetcher?: Fetch): LlmProvider {
+  const lmStudio = createLmStudioProvider(() => getSettings().lmStudioUrl)
+  const openAi = createOpenAiProvider(() => {
+    const { openAiUrl, apiKey } = getSettings()
+    return { url: openAiUrl, apiKey }
+  }, fetcher)
+  function current(): LlmProvider {
+    const settings = getSettings()
+    const address = serverAddress(settings)
+    if (!settings.allowRemote && address && !isLocalAddress(address)) {
+      throw new Error(`${address} isn't on this computer. Turn on "Allow remote servers" in Settings to use it.`)
+    }
+    return settings.kind === 'openai' ? openAi : lmStudio
+  }
+  return {
+    listModels: async kind => current().listModels(kind),
+    generate: async request => current().generate(request),
+    embed: async (model, texts, signal) => current().embed(model, texts, signal)
+  }
 }
 
 export const DEFAULT_LMSTUDIO_URL = 'ws://127.0.0.1:1234'

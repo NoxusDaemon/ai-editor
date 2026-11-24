@@ -35,6 +35,17 @@ interface Snapshot {
 
 const emptyWritten = (): Written => ({ sessions: new Map(), meta: new Map() })
 
+/** The API keys a workspace holds, ignoring anything that isn't a key for a server. */
+function parseApiKeys(stored: string | undefined): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(stored ?? '{}')
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1] !== ''))
+  } catch {
+    return {}
+  }
+}
+
 /** The user chose to keep the open workspace rather than lose its unwritten changes. */
 class SwitchCancelled extends Error {}
 
@@ -66,6 +77,17 @@ export const useVaultStore = defineStore('vault', () => {
   const busy = ref(false)
   const isOpen = computed(() => file.value !== null)
   const fileName = computed(() => file.value?.name ?? '')
+  /**
+   * API keys for OpenAI-compatible servers, by the server's address, so a key
+   * is only ever sent to the server it was entered for. Kept in the workspace,
+   * encrypted with it; never exported, and never in local storage.
+   */
+  const apiKeys = ref<Record<string, string>>({})
+
+  function setApiKey(server: string, key: string) {
+    const others = Object.entries(apiKeys.value).filter(([address]) => address !== server)
+    apiKeys.value = Object.fromEntries(key ? [...others, [server, key]] : others)
+  }
 
   let written = emptyWritten()
   let writes: Promise<boolean> = Promise.resolve(true)
@@ -88,7 +110,9 @@ export const useVaultStore = defineStore('vault', () => {
       meta: new Map([
         ['format', String(FILE_VERSION)],
         ['activeId', workspace.activeId],
-        ['sidebars', JSON.stringify(workspace.sidebars)]
+        ['sidebars', JSON.stringify(workspace.sidebars)],
+        // A workspace that never had an API key gets no row for them.
+        ...(Object.keys(apiKeys.value).length || written.meta.has('apiKeys') ? [['apiKeys', JSON.stringify(apiKeys.value)] as const] : [])
       ])
     }
   }
@@ -171,7 +195,7 @@ export const useVaultStore = defineStore('vault', () => {
 
   const scheduleFlush = useDebounceFn(() => void flush(), WRITE_DELAY_MS, { maxWait: WRITE_MAX_WAIT_MS })
 
-  watch([() => workspace.sessions, () => workspace.sidebars, () => workspace.activeId], () => {
+  watch([() => workspace.sessions, () => workspace.sidebars, () => workspace.activeId, apiKeys], () => {
     if (file.value) void scheduleFlush()
   }, { deep: true })
 
@@ -200,6 +224,7 @@ export const useVaultStore = defineStore('vault', () => {
     }
     workspace.restore({ sessions, sidebars })
     if (contents.meta.activeId) workspace.select(contents.meta.activeId)
+    apiKeys.value = parseApiKeys(contents.meta.apiKeys)
     // Sessions count as written as they now serialise, so opening rewrites none of them,
     // and rows that couldn't be read are never touched. A session made because the
     // workspace was empty is new, so it gets written.
@@ -236,6 +261,7 @@ export const useVaultStore = defineStore('vault', () => {
     written = emptyWritten()
     status.value = 'idle'
     lastError.value = null
+    apiKeys.value = {}
     workspace.restore({ sessions: [], sidebars: createSidebars() })
   }
 
@@ -552,6 +578,8 @@ export const useVaultStore = defineStore('vault', () => {
     file,
     fileName,
     isOpen,
+    apiKeys,
+    setApiKey,
     busy,
     status,
     lastError,

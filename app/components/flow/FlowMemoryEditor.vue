@@ -48,7 +48,7 @@
       v-else
       title="Saved entries"
       icon="i-lucide-database"
-      :description="`Segments with “Write to memory” set to this memory append their output here. ${node.entries.length} saved.`"
+      :description="`Segments with “Write to memory” set to this memory append their output here (JSON as readable “Field: value” lines). Click an entry to change it. ${node.entries.length} saved.`"
     >
       <USwitch
         :model-value="node.persist"
@@ -91,26 +91,39 @@
         <li
           v-for="(entry, i) in node.entries"
           :key="i"
-          class="group/entry flex items-start gap-2 rounded border border-default bg-default px-2 py-1.5 text-xs"
+          class="group/entry flex items-start gap-2 rounded border border-default bg-default px-2 py-1.5 text-xs focus-within:border-primary"
         >
-          <span class="min-w-0 flex-1 whitespace-pre-wrap">{{ entry }}</span>
+          <UTextarea
+            :model-value="entry"
+            :rows="1"
+            autoresize
+            :maxrows="10"
+            variant="none"
+            size="xs"
+            class="min-w-0 flex-1"
+            :ui="{ base: 'p-0' }"
+            aria-label="Entry"
+            data-testid="memory-entry"
+            @update:model-value="text => editEntry(i, String(text))"
+            @blur="dropEmpty"
+          />
           <UButton
             icon="i-lucide-x"
             color="neutral"
             variant="ghost"
             size="xs"
-            class="opacity-0 group-hover/entry:opacity-100"
+            class="opacity-0 group-focus-within/entry:opacity-100 group-hover/entry:opacity-100"
             aria-label="Forget this entry"
             @click="update({ entries: node.entries.filter((_, j) => j !== i) })"
           />
         </li>
       </ul>
-      <div class="flex gap-2">
+      <div class="flex flex-wrap gap-2">
         <UInput
           v-model="draft"
           placeholder="Add an entry by hand…"
           size="sm"
-          class="flex-1"
+          class="min-w-40 flex-1"
           @keydown.enter.prevent="addEntry"
         />
         <UButton
@@ -121,6 +134,20 @@
           :disabled="!draft.trim()"
           @click="addEntry"
         />
+        <UTooltip
+          v-if="jsonEntries"
+          text="Rewrite entries saved as JSON as readable “Field: value” lines, as new entries are saved"
+        >
+          <UButton
+            :label="`Make ${jsonEntries} readable`"
+            icon="i-lucide-wand-sparkles"
+            size="sm"
+            color="neutral"
+            variant="ghost"
+            data-testid="readable-entries"
+            @click="update({ entries: readableEntries(node.entries) })"
+          />
+        </UTooltip>
         <UButton
           v-if="node.entries.length"
           label="Forget all"
@@ -150,6 +177,7 @@
 </template>
 
 <script setup lang="ts">
+import { readableEntries, readableEntry } from '~/lib/flow/entries'
 import type { MemoryNode, MemoryType, Placement } from '~/lib/flow/types'
 import { useServices } from '~/services/container'
 
@@ -161,6 +189,12 @@ const props = defineProps<{
 const workspace = useWorkspaceStore()
 const draft = ref('')
 
+/** How many entries are saved as JSON (from before entries were saved as readable text). */
+const jsonEntries = computed(() => {
+  const count = props.node.entries.filter(entry => readableEntry(entry) !== entry).length
+  return count ? `${count} JSON ${count === 1 ? 'entry' : 'entries'}` : ''
+})
+
 const update = (patch: Partial<MemoryNode>) => workspace.updateNode(props.sessionId, props.node.id, patch)
 
 const kinds = [
@@ -168,6 +202,15 @@ const kinds = [
   { label: 'Recent messages', value: 'buffer', description: 'The last few messages of the conversation' },
   { label: 'Store', value: 'store', description: 'Entries written during runs, e.g. facts to remember' }
 ]
+
+function editEntry(index: number, text: string) {
+  update({ entries: props.node.entries.map((entry, i) => i === index ? text : entry) })
+}
+
+/** An entry cleared while editing is forgotten once you leave it. */
+function dropEmpty() {
+  if (props.node.entries.some(entry => !entry.trim())) update({ entries: props.node.entries.filter(entry => entry.trim()) })
+}
 
 function addEntry() {
   if (!draft.value.trim()) return

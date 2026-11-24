@@ -28,12 +28,21 @@
       </UTooltip>
     </template>
 
-    <div class="min-h-0 flex-1 overflow-y-auto p-3">
+    <!-- Text dragged here (from a prompt, a reply, another app) becomes a snippet. -->
+    <div
+      class="min-h-0 flex-1 overflow-y-auto p-3 transition-colors"
+      :class="{ 'bg-primary/5 outline-2 -outline-offset-4 outline-dashed outline-primary/50': dropping }"
+      data-testid="snippet-drop"
+      @dragenter="onDragOver"
+      @dragover="onDragOver"
+      @dragleave="onDragLeave"
+      @drop="onDrop"
+    >
       <p
         v-if="!items.length"
         class="mb-3 text-xs text-dimmed"
       >
-        Shared by every session and saved with the workspace. Drag them into any prompt.
+        Shared by every session and saved with the workspace. Drag them into any prompt, or drag text here to make one.
       </p>
       <SnippetList
         v-model:items="items"
@@ -44,6 +53,8 @@
 </template>
 
 <script setup lang="ts">
+import { useEventListener } from '@vueuse/core'
+import { createSnippet } from '~/lib/blocks'
 import type { SidebarSide } from '~/lib/workspace'
 import { BLOCK_META } from '~/utils/blocks'
 
@@ -64,4 +75,41 @@ const pinned = computed({
   }
 })
 const arranging = ref(false)
+
+const dropping = ref(false)
+/** Snippets dragged out of this list are being placed into a prompt, not copied back here. */
+let draggingOwn = false
+useEventListener(document, 'dragstart', (event: DragEvent) => {
+  draggingOwn = !!(event.target instanceof Element && event.target.closest(`[data-testid="sidebar-${props.side}"] [data-testid=snippet]`))
+})
+useEventListener(document, 'dragend', () => {
+  draggingOwn = false
+})
+
+/** Plain text only: files dropped on the window open or import them instead. */
+const carriesText = (event: DragEvent) => {
+  const types = [...event.dataTransfer?.types ?? []]
+  return !draggingOwn && !arranging.value && types.includes('text/plain') && !types.includes('Files')
+}
+
+function onDragOver(event: DragEvent) {
+  if (!carriesText(event)) return
+  event.preventDefault()
+  event.dataTransfer!.dropEffect = 'copy'
+  dropping.value = true
+}
+
+function onDragLeave(event: DragEvent) {
+  // Moving over a child fires dragleave on the parent too.
+  if (!(event.currentTarget as Element).contains(event.relatedTarget as Node | null)) dropping.value = false
+}
+
+function onDrop(event: DragEvent) {
+  dropping.value = false
+  if (!carriesText(event)) return
+  event.preventDefault()
+  const text = event.dataTransfer!.getData('text/plain').trim()
+  if (!text || items.value.some(item => item.kind === 'snippet' && item.text === text)) return
+  items.value = [...items.value, createSnippet(text)]
+}
 </script>

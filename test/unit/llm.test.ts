@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createLmStudioProvider, DEFAULT_LMSTUDIO_URL, normaliseServerUrl } from '~/services/llm'
+import { createLlmProvider, createLmStudioProvider, DEFAULT_LMSTUDIO_URL, normaliseServerUrl, type ServerKind, type ServerSettings } from '~/services/llm'
 
 const sdk = vi.hoisted(() => ({
   constructed: [] as Array<{ baseUrl?: string }>,
@@ -28,7 +28,7 @@ function prediction(fragments: Array<{ content: string, reasoningType: string }>
   })
 }
 
-const fetchMock = vi.fn(async () => new Response(null))
+const fetchMock = vi.fn<typeof fetch>(async () => new Response(null))
 
 describe('LM Studio provider', () => {
   beforeEach(() => {
@@ -160,5 +160,48 @@ describe('LM Studio provider', () => {
     finish()
     await expect(running).resolves.toMatchObject({ stopReason: 'eosFound' })
     await vi.waitFor(() => expect(sdk.dispose).toHaveBeenCalledTimes(1))
+  })
+})
+
+describe('LLM provider', () => {
+  beforeEach(() => {
+    sdk.constructed.length = 0
+    vi.clearAllMocks()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  it('sends each request to the kind of server chosen at the time', async () => {
+    let kind: ServerKind = 'lmstudio'
+    const provider = createLlmProvider(() => ({ kind, lmStudioUrl: '', openAiUrl: 'https://api.example.com/v1/', apiKey: 'sk-test', allowRemote: true }))
+    sdk.listDownloadedModels.mockResolvedValueOnce([{ modelKey: 'local', displayName: 'Local' }])
+    expect(await provider.listModels()).toEqual([{ label: 'Local', value: 'local' }])
+
+    kind = 'openai'
+    fetchMock.mockResolvedValueOnce(Response.json({ data: [{ id: 'remote' }] }))
+    expect(await provider.listModels()).toEqual([{ label: 'remote', value: 'remote' }])
+    expect(fetchMock).toHaveBeenLastCalledWith('https://api.example.com/v1/models', expect.objectContaining({ headers: { Authorization: 'Bearer sk-test' } }))
+    expect(sdk.listDownloadedModels).toHaveBeenCalledTimes(1)
+  })
+
+  it('only reaches servers on this computer unless remote ones are allowed', async () => {
+    const settings: ServerSettings = { kind: 'openai', lmStudioUrl: 'ws://192.168.1.5:1234', openAiUrl: 'https://api.example.com/v1', apiKey: '', allowRemote: false }
+    const provider = createLlmProvider(() => settings)
+    const signal = new AbortController().signal
+
+    await expect(provider.listModels()).rejects.toThrow('https://api.example.com/v1 isn\'t on this computer. Turn on "Allow remote servers"')
+    await expect(provider.generate({ model: 'm', messages: [], signal, onText: vi.fn() })).rejects.toThrow('isn\'t on this computer')
+    await expect(provider.embed('e', ['a'])).rejects.toThrow('isn\'t on this computer')
+    settings.kind = 'lmstudio'
+    await expect(provider.listModels()).rejects.toThrow('ws://192.168.1.5:1234 isn\'t on this computer')
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    settings.lmStudioUrl = ''
+    sdk.listDownloadedModels.mockResolvedValueOnce([])
+    await expect(provider.listModels()).resolves.toEqual([])
+
+    settings.kind = 'openai'
+    settings.allowRemote = true
+    fetchMock.mockResolvedValueOnce(Response.json({ data: [] }))
+    await expect(provider.listModels()).resolves.toEqual([])
   })
 })

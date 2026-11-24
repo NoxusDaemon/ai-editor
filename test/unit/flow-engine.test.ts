@@ -284,6 +284,31 @@ describe('runFlow', () => {
     ])
   })
 
+  it('writes structured output to memory as readable lines, not JSON', async () => {
+    const s = start()
+    const facts = createNode('memory', { key: 'facts', title: 'Facts', memory: 'store' })
+    const schema = JSON.stringify({ type: 'object', properties: { mood: { type: 'string' }, topics: { type: 'array', items: { type: 'string' } } } })
+    const note = segment('note', 'Remember', { memoryWrites: [facts.id], schema })
+    const model = scriptedModel('{"mood":"calm","topics":["tea","rain"]}')
+
+    const result = await run(flowOf([s, facts, note], [[s, 'out', note]]), model)
+
+    expect(result.memory).toEqual({ [facts.id]: ['Mood: calm\nTopics: tea, rain'] })
+  })
+
+  it('drops a full store’s oldest entries, with a warning on the step', async () => {
+    const s = start()
+    const full = Array.from({ length: 1000 }, (_, i) => `Fact ${i}`)
+    const facts = createNode('memory', { key: 'facts', title: 'Facts', memory: 'store', entries: full })
+    const note = createNode('remember', { key: 'note', memoryId: facts.id, text: 'New fact' })
+
+    const result = await run(flowOf([s, facts, note], [[s, 'out', note]]), scriptedModel())
+
+    expect(result.memory[facts.id]).toHaveLength(1000)
+    expect(result.memory[facts.id]!.at(-1)).toBe('New fact')
+    expect(result.steps.at(-1)!.warnings).toEqual(['“Facts” is full (1000 entries), so its oldest entry was dropped.'])
+  })
+
   it('reads a store memory as a step: the latest entries, or the most relevant', async () => {
     const s = start()
     const facts = createNode('memory', { key: 'facts', memory: 'store', entries: ['Ada likes tea', 'Ada lives in Leeds', 'Bob likes coffee', 'It rained'] })
@@ -792,6 +817,21 @@ describe('runFlow: up to a segment', () => {
     expect(result).toMatchObject({ status: 'done', reached: true, output: 'streamed' })
     expect(model.calls).toHaveLength(1)
     expect(result.steps.map(step => step.nodeId)).toEqual([s.id, first.id, target.id])
+  })
+
+  it('shows the segment’s reply in the run as it streams', async () => {
+    const s = start()
+    const target = segment('target', 'Now me')
+    const events: RunEvent[] = []
+    const finish = async (_: PreparedSegment, __: AbortSignal, stream: (delta: { text?: string }) => void) => {
+      stream({ text: 'Hel' })
+      stream({ text: 'lo' })
+      return { text: 'Hello' }
+    }
+
+    await runFlow({ flow: flowOf([s, target], [[s, 'out', target]]), model: 'm', input: '', signal: new AbortController().signal, until: target.id }, { ...scriptedModel(), finish, onEvent: event => events.push(event) })
+
+    expect(events.filter(event => event.type === 'delta').map(event => event.type === 'delta' && event.text)).toEqual(['Hel', 'lo'])
   })
 
   it('reuses replies for steps sent exactly the same thing', async () => {

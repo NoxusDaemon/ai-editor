@@ -13,6 +13,8 @@ fn main() {
             "vault_runs",
             "vault_run",
             "vault_change_password",
+            "local_http_send",
+            "local_http_cancel",
         ]),
     ))
     .expect("failed to run tauri-build");

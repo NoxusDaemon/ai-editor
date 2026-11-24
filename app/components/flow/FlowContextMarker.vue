@@ -45,12 +45,12 @@
               @click="view.focus(sessionId, source.node.id)"
             />
           </p>
-          <p class="text-muted">
+          <p class="break-words text-muted">
             {{ source.note }}
           </p>
           <pre
             v-if="source.text"
-            class="max-h-72 overflow-auto rounded bg-elevated p-2 whitespace-pre-wrap text-default"
+            class="max-h-72 overflow-auto rounded bg-elevated p-2 break-words whitespace-pre-wrap text-default"
             data-testid="context-marker-text"
           >{{ source.text }}</pre>
         </div>

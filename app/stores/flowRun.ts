@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { createBatcher, STREAM_FLUSH_MS } from '~/lib/batch'
+import { mergeEntries } from '~/lib/flow/entries'
 import { formatValue } from '~/lib/flow/expression'
 import { runFlow, type CachedReply, type RunDeps, type RunEvent, type RunResult, type RunSnapshot, type RunStep } from '~/lib/flow/engine'
 import type { Flow, StartNode } from '~/lib/flow/types'
@@ -69,7 +70,7 @@ export interface RunOptions {
   signal?: AbortSignal
 }
 
-/** Running whole flows: the engine wired to LM Studio, the Ask dialog, and the run panel's state. */
+/** Running whole flows: the engine wired to the model server, the Ask dialog, and the run panel's state. */
 export const useFlowRunStore = defineStore('flowRun', () => {
   const workspace = useWorkspaceStore()
   const settings = useSettingsStore()
@@ -262,7 +263,13 @@ export const useFlowRunStore = defineStore('flowRun', () => {
         error: result.error,
         state: { vars: result.vars, nodes: result.nodes, transcript: result.transcript }
       })
-      if (Object.keys(result.memory).length) workspace.saveMemoryEntries(sessionId, result.memory)
+      // Only what the run changed is applied, so entries edited by hand while it ran are kept.
+      const merged = Object.fromEntries(Object.entries(result.memory).map(([id, ran]) => {
+        const base = flow.nodes.find(node => node.id === id && node.kind === 'memory')
+        const now = workspace.findNode(sessionId, id, 'memory')?.entries ?? []
+        return [id, mergeEntries(base?.kind === 'memory' ? base.entries : [], ran, now)]
+      }))
+      if (Object.keys(merged).length) workspace.saveMemoryEntries(sessionId, merged)
       if (result.status === 'error') dialogs.notify({ title: 'Run failed', description: result.error, color: 'error' })
       if (result.status === 'done' && session.model) settings.defaultModel = session.model
     } catch (error) {
@@ -362,7 +369,7 @@ export const useFlowRunStore = defineStore('flowRun', () => {
   }
 
   // A different server may have different embedding models.
-  watch(() => settings.lmStudioUrl, () => embeddings.clear())
+  watch(() => settings.server, () => embeddings.clear())
 
   // Closing a tab or opening another file stops its run.
   watch(() => workspace.sessions.map(s => s.id), (ids) => {

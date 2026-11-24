@@ -1,5 +1,5 @@
 /**
- * Service registry. Stores reach side effects (the workspace database, files, LLM, dialogs, toasts, clipboard)
+ * Service registry. Stores reach side effects (the workspace database, files, LLM, dialogs, toasts, clipboard, reloading the page)
  * through these interfaces, so tests can swap in fakes with `provideServices`.
  */
 import type { Clipboard } from './clipboard'
@@ -50,12 +50,19 @@ export interface Dialogs {
   notify(notice: Notice): void
 }
 
+/** The page loaded in the app's window. */
+export interface Page {
+  /** Loads the page again, after writing the workspace's last changes. The open workspace stays open. */
+  reload(): Promise<void>
+}
+
 export interface Services {
   vault: Vault
   files: FileSystem
   llm: LlmProvider
   dialogs: Dialogs
   clipboard: Clipboard
+  page: Page
 }
 
 let services: Services | undefined

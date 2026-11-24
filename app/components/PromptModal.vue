@@ -1,11 +1,26 @@
 <template>
   <UModal
     :title="title"
-    :description="description"
     :dismissible="false"
-    :ui="{ footer: 'justify-end', description: 'whitespace-pre-wrap' }"
+    :ui="{ title: 'break-words', content: 'sm:max-w-2xl', body: 'flex min-h-0 flex-col gap-3', footer: 'justify-end' }"
   >
     <template #body>
+      <!-- A long question scrolls on its own, so the answer field stays in view. -->
+      <div
+        v-if="description"
+        class="max-h-[50vh] min-h-0 shrink overflow-y-auto rounded-md border border-default bg-elevated/50 text-toned"
+        data-testid="prompt-description"
+      >
+        <!-- Read-only, so the question's Markdown (lists, bold, code) shows formatted. -->
+        <UEditor
+          :model-value="keepLineBreaks(description)"
+          content-type="markdown"
+          :editable="false"
+          :image="false"
+          :mention="false"
+          :ui="{ base: 'px-3 py-2 text-sm/6 break-words' }"
+        />
+      </div>
       <UTextarea
         v-model="answer"
         :rows="3"
@@ -13,11 +28,11 @@
         :maxrows="12"
         autofocus
         placeholder="Your answer…"
-        class="w-full"
+        class="w-full shrink-0"
         data-testid="prompt-answer"
         @keydown.enter.exact.prevent="emit('close', answer)"
       />
-      <p class="mt-1.5 text-xs text-dimmed">
+      <p class="-mt-1.5 text-xs text-dimmed">
         Enter to continue, Shift+Enter for a new line.
       </p>
     </template>
@@ -51,4 +66,17 @@ withDefaults(defineProps<{
 const emit = defineEmits<{ close: [answer: string | null] }>()
 
 const answer = ref('')
+
+/**
+ * Single line breaks would join lines in Markdown, but a question written line
+ * by line should show that way: they become hard breaks (outside code fences).
+ */
+function keepLineBreaks(text: string): string {
+  let fenced = false
+  return text.split('\n').map((line, i, lines) => {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced
+    const next = lines[i + 1]
+    return !fenced && line.trim() && next?.trim() ? `${line.trimEnd()}  ` : line
+  }).join('\n')
+}
 </script>

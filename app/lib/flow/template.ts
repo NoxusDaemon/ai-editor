@@ -33,10 +33,24 @@ function evaluateTag(expression: string, scope: Record<string, unknown>): unknow
   }
 }
 
-/** Fills in every placeholder. Throws `TemplateError` for an invalid one. */
-export function renderTemplate(text: string, scope: Record<string, unknown>): string {
+/**
+ * How a placeholder's value reads in text: a list of texts (such as a Recall
+ * step's entries) as a bulleted list, other lists and objects as JSON.
+ */
+export function templateText(value: unknown): string {
+  if (Array.isArray(value) && value.length && value.every(item => typeof item === 'string')) {
+    return value.map(item => `- ${item.trim().replace(/\n/g, '\n  ')}`).join('\n')
+  }
+  return formatValue(value)
+}
+
+/**
+ * Fills in every placeholder, turning values into text with `format`
+ * (`templateText` by default). Throws `TemplateError` for an invalid one.
+ */
+export function renderTemplate(text: string, scope: Record<string, unknown>, format: (value: unknown) => string = templateText): string {
   if (!text.includes('{{')) return text
-  return text.replace(TAG, (_, expression: string) => formatValue(evaluateTag(expression, scope)))
+  return text.replace(TAG, (_, expression: string) => format(evaluateTag(expression, scope)))
 }
 
 /** Like `renderTemplate`, but a template that is a single placeholder keeps its value's type. */

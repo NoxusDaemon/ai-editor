@@ -13,7 +13,7 @@ export * from './blocks'
 export interface Session {
   id: string
   title: string
-  /** LM Studio model key used by segments that don't choose one. Empty means "whichever model is loaded". */
+  /** Model key used by segments that don't choose one. Empty means "whichever model is loaded" (LM Studio), or the server's default. */
   model: string
   flow: Flow
 }

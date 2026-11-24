@@ -97,7 +97,6 @@
       />
       <ModelSelect
         :model-value="session.model"
-        empty-label="Any loaded model"
         @update:model-value="model => workspace.setModel(session.id, model)"
       />
       <UTooltip

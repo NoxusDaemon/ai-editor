@@ -346,6 +346,28 @@ describe('vault store', () => {
     expect(services.dialogs.askPassword).not.toHaveBeenCalled()
   })
 
+  it('keeps API keys in the workspace, by server, and never in exports', async () => {
+    vi.useFakeTimers()
+    const services = setup()
+    const { store, vault, files } = services
+    seedVault(services, [createDefaultSession('A')], 'correct horse', { apiKeys: JSON.stringify({ 'https://old.example/v1': 'sk-old', 'broken': 7 }) })
+    services.answerPasswords('correct horse')
+    await store.open()
+    expect(store.apiKeys).toEqual({ 'https://old.example/v1': 'sk-old' })
+
+    store.setApiKey('https://api.example.com/v1', 'sk-secret')
+    store.setApiKey('https://old.example/v1', '')
+    await vi.advanceTimersByTimeAsync(WRITE_DELAY_MS)
+    expect(JSON.parse(vault.vaults.get('C:/work.aivault')!.meta.get('apiKeys')!)).toEqual({ 'https://api.example.com/v1': 'sk-secret' })
+
+    files.nextSave = 'C:/all.json'
+    await store.exportSessions('json')
+    expect(new TextDecoder().decode(files.disk.get('C:/all.json'))).not.toContain('sk-secret')
+
+    await store.close()
+    expect(store.apiKeys).toEqual({})
+  })
+
   it('starts with nothing open, and closing returns to that', async () => {
     const services = setup()
     expect(services.store.isOpen).toBe(false)

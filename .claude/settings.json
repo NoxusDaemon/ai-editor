@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(bun run lint)",
+      "Bash(bun run typecheck)",
+      "Bash(bun run test)",
+      "Bash(bun run check)",
+      "Bash(bunx vitest run *)",
+      "Bash(cargo clippy --manifest-path src-tauri/Cargo.toml *)",
+      "Bash(cargo test --manifest-path src-tauri/Cargo.toml *)",
+      "PowerShell(bun run lint)",
+      "PowerShell(bun run typecheck)",
+      "PowerShell(bun run test)",
+      "PowerShell(bun run check)",
+      "PowerShell(bunx vitest run *)",
+      "PowerShell(cargo clippy --manifest-path src-tauri/Cargo.toml *)",
+      "PowerShell(cargo test --manifest-path src-tauri/Cargo.toml *)"
+    ]
+  }
+}

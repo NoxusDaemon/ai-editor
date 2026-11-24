@@ -19,8 +19,11 @@ tauri-build = { version = "2.7", features = [] }
 # SQLCipher, linked from `sqlcipher-tomcrypt` rather than built with OpenSSL.
 libsqlite3-sys = { version = "0.39", default-features = false, features = ["sqlcipher", "bundled_bindings"] }
 percent-encoding = "2"
+# Plain HTTP/1 to model servers on this computer (`local_http.rs`): no TLS, proxies or HTTP/2.
+reqwest = { version = "0.13", default-features = false }
 rusqlite = { version = "0.41", default-features = false, features = ["sqlcipher"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sqlcipher-tomcrypt = { path = "sqlcipher" }
 tauri = { version = "2.12", features = [] }
 tauri-plugin-clipboard-manager = "2.5"

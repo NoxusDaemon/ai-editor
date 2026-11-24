@@ -43,6 +43,8 @@ import { findNode, hasFlowInput, incomingEdges, nextEdges, pathNames, reachabili
 import { extractJson, parseSchema, schemaInstructions, validateJson } from './json-schema'
 import { bm25, cosine, terms, type Chunk, type RetrievalHit } from './retrieval'
 import { scoredPaths, scoreOutput, scoreRequest, scoreSchema, type ScoredPath } from './score'
+import { MAX_STORED_ENTRIES } from './entries'
+import { memoryEntries, readableText } from './readable'
 import { renderTemplate, renderValue } from './template'
 import type {
   AskNode,
@@ -123,8 +125,11 @@ export interface RunDeps {
   onEvent?(event: RunEvent): void
   now?(): number
   cache?: ReplyCache
-  /** For a run `until` a segment: gets that segment's reply, given what the run gives it (e.g. streaming into its blocks). */
-  finish?(segment: PreparedSegment, signal: AbortSignal): Promise<FinishedSegment>
+  /**
+   * For a run `until` a segment: gets that segment's reply, given what the run gives it (e.g. streaming into its blocks).
+   * `stream` shows the reply in the run as it comes in.
+   */
+  finish?(segment: PreparedSegment, signal: AbortSignal, stream: (delta: { text?: string, reasoning?: string }) => void): Promise<FinishedSegment>
 }
 
 export interface RunInput {
@@ -195,6 +200,8 @@ export interface RunStep {
   hits?: RetrievalHit[]
   stats?: GenerateStats
   error?: string
+  /** Things worth knowing that didn't stop the step, e.g. memory entries dropped at the limit. */
+  warnings?: string[]
   /** The reply was reused from an earlier run rather than generated again. */
   cached?: boolean
 }
@@ -230,8 +237,6 @@ export class FlowError extends Error {
 class StoppedError extends Error {
   override name = 'StoppedError'
 }
-
-const MAX_STORED_ENTRIES = 1000
 
 interface Entry {
   text: string
@@ -324,7 +329,7 @@ export function assembleMessages(prepared: PreparedSegment, own: readonly ChatMe
 
 /** The outputs of the paths that met at a segment, as a message for it. */
 export function inputsMessage(inputs: readonly unknown[], from: readonly string[]): string {
-  const parts = inputs.map((input, i) => `### ${i + 1}. ${from[i] || `Path ${i + 1}`}\n${formatValue(input).trim() || '(nothing)'}`)
+  const parts = inputs.map((input, i) => `### ${i + 1}. ${from[i] || `Path ${i + 1}`}\n${readableText(input).trim() || '(nothing)'}`)
   return `The paths that led here produced:\n\n${parts.join('\n\n')}`
 }
 
@@ -489,11 +494,16 @@ export async function runFlow({ flow: initial, model, input, signal, until, late
 
   const entriesOf = (f: Frame) => new Map([...f.memory].map(([id, entries]) => [id, entries.map(entry => entry.text)]))
 
-  function writeMemory(f: Frame, id: string, text: string) {
+  function writeMemory(f: Frame, id: string, text: string, step: RunStep) {
     const entries = f.memory.get(id)
     if (!entries) return
     entries.push({ text, stamp: tick() })
-    if (entries.length > MAX_STORED_ENTRIES) entries.splice(0, entries.length - MAX_STORED_ENTRIES)
+    if (entries.length <= MAX_STORED_ENTRIES) return
+    const dropped = entries.length - MAX_STORED_ENTRIES
+    entries.splice(0, dropped)
+    const store = flow.nodes.find(node => node.id === id)
+    step.warnings = [...step.warnings ?? [], `“${store ? label(store) : 'Memory'}” is full (${MAX_STORED_ENTRIES} entries), so ${dropped === 1 ? 'its oldest entry was' : `its oldest ${dropped} entries were`} dropped.`]
+    emit({ type: 'update', stepId: step.id, patch: { warnings: step.warnings } })
   }
 
   function setVar(f: Frame, name: string, value: unknown) {
@@ -667,12 +677,12 @@ export async function runFlow({ flow: initial, model, input, signal, until, late
     /** A reply matching the schema, as the segment's output. */
     const outputOf = (value: unknown) => scoring ? scoreOutput(value as Record<string, unknown>, scoring) : value
     let messages = assembleMessages(prepared, own, schema && node.generate && !scoring ? [schemaInstructions(schema)] : [])
-    emit({ type: 'update', stepId: step.id, patch: { model: settings.model || 'Loaded model', messages, hits: prepared.hits, recalled: prepared.recalled } })
+    emit({ type: 'update', stepId: step.id, patch: { model: settings.model || 'Default model', messages, hits: prepared.hits, recalled: prepared.recalled } })
 
     let output: unknown
     let text: string
     if (until === node.id && deps.finish) {
-      const finished = await deps.finish(prepared, f.controller.signal)
+      const finished = await deps.finish(prepared, f.controller.signal, delta => emit({ type: 'delta', stepId: step.id, ...delta }))
       throwIfStopped(f)
       text = finished.text
       output = text
@@ -753,7 +763,9 @@ export async function runFlow({ flow: initial, model, input, signal, until, late
 
     record(f, node, output, text)
     if (node.saveAs.trim()) setVar(f, node.saveAs.trim(), output)
-    if (text.trim()) for (const id of node.memoryWrites) writeMemory(f, id, text.trim())
+    // Structured output is saved as readable text, not JSON (see readable.ts).
+    const remembered = typeof output === 'string' ? [text.trim()].filter(Boolean) : memoryEntries(output)
+    for (const id of node.memoryWrites) for (const entry of remembered) writeMemory(f, id, entry, step)
     if (!settings.ephemeral) {
       f.transcript.push(...turns.map(m => ({ ...m, nodeId: node.id })))
       if ((node.generate || until === node.id) && text.trim()) f.transcript.push({ role: 'assistant', content: text.trim(), nodeId: node.id })
@@ -922,7 +934,7 @@ export async function runFlow({ flow: initial, model, input, signal, until, late
 
   function runRemember(f: Frame, node: RememberNode, step: RunStep): string {
     const store = storeOf(node)
-    const text = renderTemplate(node.text, scope(f)).trim()
+    const text = renderTemplate(node.text, scope(f), readableText).trim()
     const entries = f.memory.get(store.id) ?? []
     f.memory.set(store.id, entries)
     let detail: string
@@ -935,7 +947,7 @@ export async function runFlow({ flow: initial, model, input, signal, until, late
       detail = `Forgot ${plural(output as number, 'entry', 'entries')}`
     } else {
       if (node.mode === 'replace') entries.splice(0)
-      if (text) writeMemory(f, store.id, text)
+      if (text) writeMemory(f, store.id, text, step)
       detail = node.mode === 'replace' ? 'Replaced every entry' : text ? 'Added an entry' : 'Nothing to add'
     }
     record(f, node, output)

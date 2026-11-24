@@ -8,7 +8,7 @@
  *   nodes.judge.output.best == "skeptic"
  *   nodes.judge.output.scores.optimist > nodes.judge.output.scores.skeptic
  */
-import { formatValue } from './expression'
+import { readableText } from './readable'
 import { pathNames } from './graph'
 import { schemaInstructions } from './json-schema'
 
@@ -72,7 +72,7 @@ export function scoreSchema(paths: readonly ScoredPath[], min: number, max: numb
 /** The message asking the model to score `paths`, placed just before the segment's own messages. */
 export function scoreRequest(paths: readonly ScoredPath[], min: number, max: number): string {
   const range = scoreRange(min, max)
-  const parts = paths.map(path => `### ${path.name}${path.title !== path.name ? ` (${path.title})` : ''}\n${formatValue(path.output).trim() || '(nothing)'}`)
+  const parts = paths.map(path => `### ${path.name}${path.title !== path.name ? ` (${path.title})` : ''}\n${readableText(path.output).trim() || '(nothing)'}`)
   return [
     `Score each of these from ${range.min} (worst) to ${range.max} (best), with a short reason for each score.`,
     parts.join('\n\n'),

@@ -55,7 +55,8 @@ const label = (node: { title: string, key: string }) => node.title.trim() || nod
 export function memoryText(node: MemoryNode, entries: readonly string[], transcript: readonly ChatMessage[]): string {
   if (node.memory === 'notes') return node.content
   if (node.memory === 'buffer') return formatTranscript(transcript.slice(-Math.max(1, node.window)))
-  return entries.slice(-Math.max(1, node.limit)).map(entry => `- ${entry}`).join('\n')
+  // A multi-line entry stays one list item.
+  return entries.slice(-Math.max(1, node.limit)).map(entry => `- ${entry.replace(/\n/g, '\n  ')}`).join('\n')
 }
 
 /** A search query from a template, or the question being asked when it comes out empty (e.g. no run input). */

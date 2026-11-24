@@ -1,6 +1,6 @@
 import { vi } from 'vitest'
 import type { Clipboard } from '~/services/clipboard'
-import { provideServices, type Dialogs, type PasswordRequest } from '~/services/container'
+import { provideServices, type Dialogs, type Page, type PasswordRequest } from '~/services/container'
 import { basename, type FileRef, type FileSystem, type TextFile } from '~/services/files'
 import type { GenerateRequest, GenerateStats, LlmProvider, ModelOption } from '~/services/llm'
 import { VAULT_PAGE_SIZE, VaultError, type FileProbe, type MemoryRow, type RunRow, type SessionRow, type Vault, type VaultContents, type VaultOp } from '~/services/vault'
@@ -187,7 +187,11 @@ export function createFakeServices() {
     clear: vi.fn<Clipboard['clear']>(async () => {})
   }
 
-  provideServices({ vault, files, dialogs, llm, clipboard })
+  const page = {
+    reload: vi.fn<Page['reload']>(async () => {})
+  }
+
+  provideServices({ vault, files, dialogs, llm, clipboard, page })
 
   /** Answers password prompts like the real dialog: tries each password until `verify` accepts one. */
   function answerPasswords(...passwords: string[]) {
@@ -199,5 +203,5 @@ export function createFakeServices() {
     })
   }
 
-  return { files, vault, dialogs, llm, clipboard, answerPasswords }
+  return { files, vault, dialogs, llm, clipboard, page, answerPasswords }
 }

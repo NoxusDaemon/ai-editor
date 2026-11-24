@@ -84,7 +84,7 @@ interface StepBase extends NodeBase {
 
 /** Settings a segment inherits from the groups around it and from the flow. Empty / null / 'inherit' = inherit. */
 export interface InheritableSettings {
-  /** LM Studio model key. */
+  /** Model key on the model server. */
   model: string
   temperature: number | null
   maxTokens: number | null
@@ -191,7 +191,7 @@ export interface RecallNode extends StepBase {
   /** What to look for (templated); empty reads the latest entries. */
   query: string
   limit: number
-  /** LM Studio embedding model for semantic recall. */
+  /** Embedding model for semantic recall. */
   embeddingModel: string
   saveAs: string
 }
@@ -255,7 +255,7 @@ export interface KnowledgeNode extends NodeBase {
   chunkSize: number
   chunkOverlap: number
   search: SearchMode
-  /** LM Studio embedding model for semantic and hybrid search. */
+  /** Embedding model for semantic and hybrid search. */
   embeddingModel: string
   topK: number
   /** Results scoring below this (0–1) are dropped. */

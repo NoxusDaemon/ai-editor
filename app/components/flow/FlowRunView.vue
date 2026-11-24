@@ -211,13 +211,19 @@
               <p class="mb-1 font-medium text-dimmed uppercase">
                 vars
               </p>
-              <pre class="overflow-auto rounded bg-elevated p-2 whitespace-pre-wrap">{{ formatValue(run.state.vars) || '{}' }}</pre>
+              <FlowValueTree
+                :value="run.state.vars"
+                class="rounded bg-elevated/50 p-1"
+              />
             </div>
             <div>
               <p class="mb-1 font-medium text-dimmed uppercase">
                 nodes
               </p>
-              <pre class="overflow-auto rounded bg-elevated p-2 whitespace-pre-wrap">{{ formatValue(nodeOutputs) }}</pre>
+              <FlowValueTree
+                :value="nodeOutputs"
+                class="rounded bg-elevated/50 p-1"
+              />
             </div>
           </div>
         </template>

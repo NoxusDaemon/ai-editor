@@ -87,13 +87,18 @@
           size="sm"
         />
         <template #content>
-          <ul class="max-w-sm space-y-1.5 p-3 text-xs">
+          <ul class="max-h-96 w-96 max-w-[80vw] space-y-1 overflow-y-auto p-2">
             <li
               v-for="problem in problems"
               :key="problem.message"
-              :class="problem.severity === 'error' ? 'text-error' : 'text-warning'"
+              class="flex gap-2 rounded px-2 py-1.5 text-xs break-words"
             >
-              {{ problem.message }}
+              <UIcon
+                :name="problem.severity === 'error' ? 'i-lucide-circle-x' : 'i-lucide-triangle-alert'"
+                class="mt-0.5 size-3.5 shrink-0"
+                :class="problem.severity === 'error' ? 'text-error' : 'text-warning'"
+              />
+              <span class="min-w-0">{{ problem.message }}</span>
             </li>
           </ul>
         </template>

@@ -89,9 +89,11 @@ describe('expressions', () => {
 })
 
 describe('templates', () => {
-  it('fills in placeholders, formatting objects as JSON', () => {
+  it('fills in placeholders, lists of texts as bullets and other values as JSON', () => {
     expect(renderTemplate('Hi {{ vars.name }}, you said “{{input}}”.', scope)).toBe('Hi Ada, you said “Hello there”.')
-    expect(renderTemplate('{{nodes.classify.output.tags}}', scope)).toBe('[\n  "x"\n]')
+    expect(renderTemplate('{{nodes.classify.output.tags}}', scope)).toBe('- x')
+    expect(renderTemplate('{{vars.facts}}', { vars: { facts: ['Likes tea', 'Two\nlines'] } })).toBe('- Likes tea\n- Two\n  lines')
+    expect(renderTemplate('{{vars.n}}', { vars: { n: [1, 2] } })).toBe('[\n  1,\n  2\n]')
     expect(renderTemplate('Missing: [{{vars.nope}}]', scope)).toBe('Missing: []')
     expect(renderTemplate('No placeholders', scope)).toBe('No placeholders')
   })

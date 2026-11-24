@@ -29,6 +29,9 @@ logs
 *.swp
 .vscode/*
 !.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/settings.json
+!.vscode/tasks.json
 .claude/settings.local.json
 
 # Tooling caches
