@@ -101,8 +101,18 @@ const quietLogger = {
   error: (...messages: unknown[]) => console.debug('[LM Studio]', ...messages)
 }
 
+/**
+ * LM Studio's WebSocket address, which is what the SDK takes. LM Studio shows
+ * its HTTP address (people often add the OpenAI API's `/v1`): the WebSocket
+ * one is on the same host and port, so `http(s)://host:port/...` becomes
+ * `ws(s)://host:port`. An address without a scheme is taken as `ws://`.
+ */
 export function normaliseServerUrl(url: string): string {
-  return url.trim().replace(/\/+$/, '') || DEFAULT_LMSTUDIO_URL
+  const address = url.trim().replace(/\/+$/, '')
+  if (!address) return DEFAULT_LMSTUDIO_URL
+  const http = /^http(s?):\/\/([^/?#]+)/i.exec(address)
+  if (http) return `ws${http[1]!.toLowerCase()}://${http[2]}`
+  return /^[a-z][a-z\d+.-]*:\/\//i.test(address) ? address : `ws://${address}`
 }
 
 /**

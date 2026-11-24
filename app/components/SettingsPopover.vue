@@ -71,7 +71,7 @@
         <UFormField
           v-if="!usesOpenAi"
           label="LM Studio server"
-          help="Enable the local server in LM Studio (with CORS). Leave empty for the default address."
+          help="Enable the local server in LM Studio (with CORS). The HTTP address it shows works too. Leave empty for the default address."
           :error="blocked"
         >
           <UInput

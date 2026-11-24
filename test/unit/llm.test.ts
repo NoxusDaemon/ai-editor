@@ -40,6 +40,22 @@ describe('LM Studio provider', () => {
   it('normalises server addresses', () => {
     expect(normaliseServerUrl('')).toBe(DEFAULT_LMSTUDIO_URL)
     expect(normaliseServerUrl(' ws://box:8080/ ')).toBe('ws://box:8080')
+    expect(normaliseServerUrl('wss://box/lmstudio')).toBe('wss://box/lmstudio')
+  })
+
+  it('connects over WebSocket when given the HTTP address LM Studio shows', () => {
+    expect(normaliseServerUrl('http://127.0.0.1:1234')).toBe('ws://127.0.0.1:1234')
+    expect(normaliseServerUrl('HTTP://LocalHost:1234/v1/')).toBe('ws://LocalHost:1234')
+    expect(normaliseServerUrl('https://box.example.com/api/v0/models?x=1')).toBe('wss://box.example.com')
+    expect(normaliseServerUrl('127.0.0.1:1234')).toBe('ws://127.0.0.1:1234')
+    expect(normaliseServerUrl('localhost:1234')).toBe('ws://localhost:1234')
+  })
+
+  it('connects to the WebSocket address and probes the HTTP one', async () => {
+    sdk.listDownloadedModels.mockResolvedValue([])
+    await createLmStudioProvider(() => 'https://box.example.com:1234/v1').listModels()
+    expect(sdk.constructed).toEqual([expect.objectContaining({ baseUrl: 'wss://box.example.com:1234' })])
+    expect(fetchMock).toHaveBeenCalledWith('https://box.example.com:1234/lmstudio-greeting', expect.anything())
   })
 
   it('lists models sorted by name, connecting to an explicit address', async () => {
@@ -193,11 +209,15 @@ describe('LLM provider', () => {
     await expect(provider.embed('e', ['a'])).rejects.toThrow('isn\'t on this computer')
     settings.kind = 'lmstudio'
     await expect(provider.listModels()).rejects.toThrow('ws://192.168.1.5:1234 isn\'t on this computer')
+    settings.lmStudioUrl = 'http://192.168.1.5:1234/v1'
+    await expect(provider.listModels()).rejects.toThrow('ws://192.168.1.5:1234 isn\'t on this computer')
     expect(fetchMock).not.toHaveBeenCalled()
 
-    settings.lmStudioUrl = ''
-    sdk.listDownloadedModels.mockResolvedValueOnce([])
-    await expect(provider.listModels()).resolves.toEqual([])
+    for (const url of ['', 'localhost:1234']) {
+      settings.lmStudioUrl = url
+      sdk.listDownloadedModels.mockResolvedValueOnce([])
+      await expect(provider.listModels()).resolves.toEqual([])
+    }
 
     settings.kind = 'openai'
     settings.allowRemote = true

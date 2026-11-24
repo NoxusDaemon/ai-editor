@@ -79,7 +79,7 @@ The app only runs in its desktop window: it relies on Tauri for files, the clipb
 
 Choose the model server in Settings (the gear icon):
 
-- **LM Studio**: its address defaults to `ws://127.0.0.1:1234`.
+- **LM Studio**: its address defaults to `ws://127.0.0.1:1234`. The app talks to LM Studio over WebSocket, but the `http://` address LM Studio shows works too, with or without `/v1`: the app connects to the same host and port.
 - **OpenAI-compatible API**: the base URL, usually ending in `/v1` (for example `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `http://127.0.0.1:11434/v1` for Ollama, `http://127.0.0.1:8080/v1` for llama.cpp's server, `http://127.0.0.1:8000/v1` for vLLM), and an API key if the server needs one. The app sends requests to a plain-HTTP address on this computer itself, from its Rust side, so such a server needn't allow other origins (CORS). A server on another computer (a hosted API, or one elsewhere on your network) needs *Allow remote servers* switched on, and is called from the window's origin (`http://tauri.localhost` on Windows, `tauri://localhost` on macOS and Linux), so it must allow that with CORS. Hosted APIs generally do; for Ollama elsewhere on your network, add the origin to `OLLAMA_ORIGINS`.
 
 ## Scripts
