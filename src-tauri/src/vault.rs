@@ -715,12 +715,12 @@ impl Vault {
         let mut changes = Vec::new();
         let mut touched = Vec::new();
         let tx = self.conn.transaction()?;
-        let mut position: i64 = tx.query_row(
+        let first_position: i64 = tx.query_row(
             "SELECT coalesce(max(position) + 1, 0) FROM sessions",
             [],
             |row| row.get(0),
         )?;
-        for (copy, owned) in copies {
+        for (position, (copy, owned)) in (first_position..).zip(copies) {
             // A plain INSERT: a copy never replaces a session that is already here.
             tx.execute(
                 "INSERT INTO sessions (id, position, data) VALUES (?1, ?2, ?3)",
@@ -747,7 +747,6 @@ impl Vault {
                     data: copy.data,
                 }),
             });
-            position += 1;
         }
         tx.commit()?;
         self.advance(revision, touched);
