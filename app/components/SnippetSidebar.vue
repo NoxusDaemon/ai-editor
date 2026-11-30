@@ -47,6 +47,7 @@
       <SnippetList
         v-model:items="items"
         :arranging="arranging"
+        :menu-for="item => snippetItems(side, item.id)"
       />
     </div>
   </SidePanel>
@@ -62,6 +63,7 @@ const props = defineProps<{ side: SidebarSide }>()
 
 const workspace = useWorkspaceStore()
 const settings = useSettingsStore()
+const { snippetItems } = useTransferMenu()
 
 const items = computed({
   get: () => workspace.sidebars[props.side],

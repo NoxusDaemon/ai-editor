@@ -4,7 +4,7 @@
  * app's atomic `write_file_atomic` command.
  */
 import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { readFile } from '@tauri-apps/plugin-fs'
 
@@ -96,7 +96,8 @@ async function droppedPaths(files: File[]): Promise<FileRef[] | null> {
   try {
     const paths = await new Promise<string[] | null>((resolve) => {
       const timer = setTimeout(() => resolve(null), DROP_TIMEOUT_MS)
-      void listen<string[]>(DROP_EVENT, (event) => {
+      // This window's drops only: a plain `listen` would also hear another window's.
+      void getCurrentWebviewWindow().listen<string[]>(DROP_EVENT, (event) => {
         clearTimeout(timer)
         resolve(event.payload)
       }).then((stop) => {

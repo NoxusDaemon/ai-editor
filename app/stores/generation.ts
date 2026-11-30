@@ -4,7 +4,7 @@ import { createBatcher, STREAM_FLUSH_MS } from '~/lib/batch'
 import type { RecalledContext } from '~/lib/flow/context'
 import { assembleMessages, type PreparedSegment } from '~/lib/flow/engine'
 import { renderTemplate } from '~/lib/flow/template'
-import { hasPrompt, planGeneration, type ContinueFrom, type Session } from '~/lib/workspace'
+import { hasPrompt, planGeneration, shownVersion, versionCount, versionFields, type ContinueFrom, type Session } from '~/lib/workspace'
 import { errorMessage, useServices } from '~/services/container'
 import type { GenerateStats, ModelOption } from '~/services/llm'
 import { useFlowRunStore } from './flowRun'
@@ -16,8 +16,9 @@ export interface GenerationRun {
   sessionId: string
   /** Assistant block receiving the reply. */
   blockId: string
-  /** Model "thinking" output; shown live but never saved or sent back. */
-  reasoning: string
+  /** The block's version receiving it, from 0, and how many versions the block had then. */
+  version: number
+  versions: number
   startedAt: number
   finishedAt?: number
   stats?: GenerateStats
@@ -72,7 +73,9 @@ export const useGenerationStore = defineStore('generation', () => {
   /**
    * Streams a reply into the segment: into its trailing assistant block (carrying
    * on any text already there), or a new one. `from` carries on an assistant
-   * block from a point in its text instead, replacing what came after it.
+   * block from a point in its text or its reasoning instead, replacing what came
+   * after it; the reply then goes into a new version of the block, which keeps
+   * the text as it was. The reply's reasoning streams into the block with it.
    */
   async function send(sessionId: string, segmentId: string, from?: ContinueFrom) {
     const session = workspace.findSession(sessionId)
@@ -95,22 +98,52 @@ export const useGenerationStore = defineStore('generation', () => {
       ? workspace.addBlock(sessionId, segmentId, 'assistant')
       : workspace.findBlock(sessionId, segmentId, plan.targetBlockId!, 'message')
     if (target?.kind !== 'message') return
-    // Cutting the reply at the caret (or clearing it to regenerate) is an edit of its own, so it can be undone.
-    if (target.content !== plan.prefill) workspace.updateMessage(sessionId, segmentId, target.id, { content: plan.prefill })
+    // Regenerating, or continuing from the caret, keeps the reply as it was: the new one is another
+    // version of the block. Either that, or trimming the reply, is an edit of its own, so it can be undone.
+    const before = versionFields(target)
+    if (plan.newVersion) workspace.newVersion(sessionId, segmentId, target.id, plan.prefill, plan.reasoning)
+    else if (target.content !== plan.prefill || (target.reasoning ?? '') !== plan.reasoning) {
+      workspace.updateMessage(sessionId, segmentId, target.id, { content: plan.prefill, reasoning: plan.reasoning })
+    }
 
     const controller = new AbortController()
     controllers.set(segmentId, controller)
-    runs.value[segmentId] = { status: 'running', sessionId, blockId: target.id, reasoning: '', startedAt: Date.now() }
+    runs.value[segmentId] = {
+      status: 'running',
+      sessionId,
+      blockId: target.id,
+      version: shownVersion(target),
+      versions: versionCount(target),
+      startedAt: Date.now()
+    }
     const run = runs.value[segmentId]!
+    // The new version is the last undo step for now: undoing it takes the step count below this.
+    const step = plan.newVersion ? workspace.historyStep(sessionId) : 0
+    /**
+     * Whether the version the reply goes into is still there, shown or not: the
+     * block has as many versions as it had (deleting one, which isn't offered
+     * while running, or another window could change that and move it), and the
+     * new version hasn't been undone.
+     */
+    const receiving = () => {
+      const block = workspace.findBlock(sessionId, segmentId, target.id, 'message')
+      return !!block && versionCount(block) === run.versions && workspace.historyStep(sessionId) >= step
+    }
+    // Deleting the block mid-stream cancels the run, and so does undoing back past the version it writes.
+    const stopWatching = watch(receiving, (still) => {
+      if (!still) controller.abort()
+    }, { flush: 'sync' })
 
     let text = ''
     let reasoning = ''
     let model = ''
+    /** The reply's reasoning so far: what was kept, carried on by the model, or with any it wrote after it. */
+    const reasoningSoFar = () => plan.thinking
+      ? plan.reasoning + reasoning
+      : [plan.reasoning, reasoning.trimStart()].filter(Boolean).join('\n\n')
     const batcher = createBatcher(() => {
-      // Deleting the block mid-stream cancels the run.
-      if (!workspace.findBlock(sessionId, segmentId, target.id, 'message')) return controller.abort()
-      workspace.streamMessage(sessionId, segmentId, target.id, plan.prefill + text)
-      run.reasoning = reasoning
+      if (!receiving()) return
+      workspace.streamMessage(sessionId, segmentId, target.id, { content: plan.prefill + text, reasoning: reasoningSoFar() }, run.version)
     }, STREAM_FLUSH_MS)
 
     /** The segment's turn in the run: its own messages up to the reply, after what the run gives it. */
@@ -120,6 +153,7 @@ export const useGenerationStore = defineStore('generation', () => {
       const { temperature, maxTokens } = prepared.settings
       model = prepared.settings.model
       // The run panel shows the reply too, e.g. full-size while it is written.
+      if (plan.reasoning) stream({ reasoning: plan.reasoning })
       if (plan.prefill) stream({ text: plan.prefill })
       run.stats = await llm.generate({
         model,
@@ -127,6 +161,7 @@ export const useGenerationStore = defineStore('generation', () => {
         ...(temperature !== null && { temperature }),
         ...(maxTokens !== null && { maxTokens }),
         ...(plan.prefill && { prefill: plan.prefill }),
+        ...(plan.reasoning && { reasoning: plan.reasoning, thinking: plan.thinking }),
         signal,
         onText: (delta) => {
           text += delta
@@ -168,9 +203,14 @@ export const useGenerationStore = defineStore('generation', () => {
       run.error = errorMessage(error)
       dialogs.notify({ title: 'Generation failed', description: run.error, color: 'error' })
     } finally {
+      stopWatching()
       run.finishedAt = Date.now()
       controllers.delete(segmentId)
-      if (created && text === '') workspace.removeBlock(sessionId, segmentId, target.id)
+      // Reasoning stopped part-way is kept, to be carried on with Send.
+      const wrote = text !== '' || reasoning !== ''
+      if (created && !wrote) workspace.removeBlock(sessionId, segmentId, target.id)
+      // A new version nothing was written into goes away; if it was shown, the reply from before shows again.
+      else if (plan.newVersion && !wrote && receiving()) workspace.dropNewVersion(sessionId, segmentId, target.id, before)
     }
   }
 

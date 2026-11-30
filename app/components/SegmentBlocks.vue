@@ -34,8 +34,7 @@
               :session-id="sessionId"
               :segment-id="segment.id"
               :block="block"
-              :streaming="streamingBlockId === block.id"
-              :reasoning="run?.blockId === block.id ? run.reasoning : ''"
+              :streaming="streamingBlockId === block.id && showsRun(block)"
               @remove="workspace.removeBlock(sessionId, segment.id, block.id)"
             />
             <SnippetsBlock
@@ -78,6 +77,7 @@
 <script setup lang="ts">
 import { insertNodeAt, removeNode, useSortable } from '@vueuse/integrations/useSortable'
 import type { SegmentNode } from '~/lib/flow/types'
+import { shownVersion, versionCount, type Block } from '~/lib/workspace'
 
 const props = defineProps<{
   sessionId: string
@@ -94,6 +94,9 @@ const run = computed(() => generation.runs[props.segment.id])
 /** Memory and knowledge placed as a message go just before the segment's first user or assistant message. */
 const firstTurnId = computed(() => props.segment.blocks.find(block => block.kind === 'message' && block.role !== 'system')?.id)
 const streamingBlockId = computed(() => run.value?.status === 'running' ? run.value.blockId : null)
+/** Whether the block shows the version the latest Send writes. */
+const showsRun = (block: Block) => block.kind === 'message' && run.value?.blockId === block.id
+  && shownVersion(block) === run.value.version && versionCount(block) === run.value.versions
 
 useSortable(list, toRef(() => props.segment.blocks), {
   handle: '[data-drag-handle]',
@@ -114,7 +117,7 @@ useSortable(list, toRef(() => props.segment.blocks), {
 // Follow a streaming reply, unless the user has scrolled up to read something else.
 const streamedLength = computed(() => {
   const block = props.segment.blocks.find(b => b.id === streamingBlockId.value)
-  return block?.kind === 'message' ? block.content.length + (run.value?.reasoning.length ?? 0) : 0
+  return block?.kind === 'message' ? block.content.length + (block.reasoning?.length ?? 0) : 0
 })
 
 watch(streamedLength, () => {

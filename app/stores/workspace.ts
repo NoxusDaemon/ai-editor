@@ -16,6 +16,7 @@ import {
   type Connection
 } from '~/lib/flow/graph'
 import type { FlowTemplate } from '~/lib/flow/templates'
+import { merge3, reconcile } from '~/lib/merge'
 import {
   createNode,
   DEFAULT_TITLES,
@@ -36,6 +37,13 @@ import {
   isArchived,
   moveItem,
   nextSessionTitle,
+  shownVersion,
+  versionCount,
+  withNewVersion,
+  withoutNewVersion,
+  withoutVersion,
+  withVersionShown,
+  withVersionText,
   type Block,
   type BlockType,
   type MessageBlock,
@@ -44,6 +52,7 @@ import {
   type SidebarSide,
   type Sidebars,
   type SnippetItem,
+  type VersionFields,
   type Workspace
 } from '~/lib/workspace'
 import { useSettingsStore } from './settings'
@@ -58,6 +67,8 @@ const GROUP_PADDING = 40
 interface History {
   past: string[]
   future: string[]
+  /** Undo steps dropped from the start of `past` for the limits. */
+  dropped: number
   lastKey?: string
   lastAt?: number
 }
@@ -104,7 +115,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   const historyOf = (sessionId: string) => {
     let history = histories.get(sessionId)
-    if (!history) histories.set(sessionId, history = { past: [], future: [] })
+    if (!history) histories.set(sessionId, history = { past: [], future: [], dropped: 0 })
     return history
   }
 
@@ -123,9 +134,22 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     if (merge) return
     history.past.push(JSON.stringify(flow))
     let size = history.past.reduce((total, snapshot) => total + snapshot.length, 0)
-    while (history.past.length > HISTORY_LIMIT || (size > HISTORY_MAX_CHARS && history.past.length > 1)) size -= history.past.shift()!.length
+    while (history.past.length > HISTORY_LIMIT || (size > HISTORY_MAX_CHARS && history.past.length > 1)) {
+      size -= history.past.shift()!.length
+      history.dropped++
+    }
     history.future = []
     historyVersion.value++
+  }
+
+  /**
+   * How many undo steps a session's flow is past its first edit, counting those
+   * dropped for the limits: an edit or redo adds one, an undo takes one away.
+   */
+  function historyStep(sessionId: string) {
+    void historyVersion.value
+    const history = histories.get(sessionId)
+    return history ? history.dropped + history.past.length : 0
   }
 
   function travel(sessionId: string, from: 'past' | 'future') {
@@ -281,11 +305,21 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     segment.blocks = moveItem(segment.blocks, from, to)
   }
 
-  function updateMessage(sessionId: string, segmentId: string, blockId: string, patch: Partial<Pick<MessageBlock, 'content' | 'role'>>) {
+  /** Edits a message: its text, role, or reply's reasoning (empty takes it away). Typing in quick succession is one undo step. */
+  function updateMessage(sessionId: string, segmentId: string, blockId: string, patch: Partial<Pick<MessageBlock, 'content' | 'role' | 'reasoning'>>) {
     const block = findBlock(sessionId, segmentId, blockId, 'message')
     if (!block) return
     checkpoint(sessionId, `block:${blockId}`)
     Object.assign(block, patch)
+    if (!block.reasoning) delete block.reasoning
+  }
+
+  /** Deletes a reply's reasoning, as an undo step of its own. */
+  function removeReasoning(sessionId: string, segmentId: string, blockId: string) {
+    const block = findBlock(sessionId, segmentId, blockId, 'message')
+    if (block?.reasoning === undefined) return
+    checkpoint(sessionId)
+    delete block.reasoning
   }
 
   function setRole(sessionId: string, segmentId: string, blockId: string, role: MessageRole) {
@@ -299,10 +333,62 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     block.items = items
   }
 
-  /** Writes a streamed reply. Not an undo step: the run that produced it is. */
-  function streamMessage(sessionId: string, segmentId: string, blockId: string, content: string) {
+  /**
+   * Writes a streamed reply, its text and reasoning so far, into the message's
+   * version at `version` (the one shown if left out), whichever one the message
+   * shows. Not an undo step: the run that produced it is.
+   */
+  function streamMessage(sessionId: string, segmentId: string, blockId: string, { content, reasoning }: { content: string, reasoning: string }, version?: number) {
     const block = findBlock(sessionId, segmentId, blockId, 'message')
-    if (block) block.content = content
+    if (!block) return
+    if (version !== undefined && version !== shownVersion(block)) return setVersions(block, withVersionText(block, version, content, reasoning))
+    block.content = content
+    if (reasoning) block.reasoning = reasoning
+    else delete block.reasoning
+  }
+
+  function setVersions(block: MessageBlock, fields: VersionFields) {
+    block.content = fields.content
+    if (fields.reasoning) block.reasoning = fields.reasoning
+    else delete block.reasoning
+    if (fields.versions) block.versions = fields.versions
+    else delete block.versions
+    if (fields.version !== undefined) block.version = fields.version
+    else delete block.version
+  }
+
+  /** Keeps a message's text as a version and shows a new one holding `content` and `reasoning`, e.g. a reply being regenerated. */
+  function newVersion(sessionId: string, segmentId: string, blockId: string, content: string, reasoning = '') {
+    const block = findBlock(sessionId, segmentId, blockId, 'message')
+    if (!block) return
+    checkpoint(sessionId)
+    setVersions(block, withNewVersion(block, content, reasoning))
+  }
+
+  /** Shows another of a message's versions. Flipping through them is one undo step. */
+  function showVersion(sessionId: string, segmentId: string, blockId: string, index: number) {
+    const block = findBlock(sessionId, segmentId, blockId, 'message')
+    if (!block || index === shownVersion(block) || index < 0 || index >= versionCount(block)) return
+    checkpoint(sessionId, `version:${blockId}`)
+    setVersions(block, withVersionShown(block, index))
+  }
+
+  /** Deletes the version a message shows, if it has others; the one before it shows instead. */
+  function removeVersion(sessionId: string, segmentId: string, blockId: string) {
+    const block = findBlock(sessionId, segmentId, blockId, 'message')
+    if (!block || versionCount(block) < 2) return
+    checkpoint(sessionId)
+    setVersions(block, withoutVersion(block))
+  }
+
+  /**
+   * Takes back a message's new, last version that no reply was written into
+   * (stopped or failed before any text); `before` is the message before it. Not
+   * an undo step, like the streaming it ends.
+   */
+  function dropNewVersion(sessionId: string, segmentId: string, blockId: string, before: VersionFields) {
+    const block = findBlock(sessionId, segmentId, blockId, 'message')
+    if (block) setVersions(block, withoutNewVersion(block, before))
   }
 
   // ── Flow nodes and edges ────────────────────────────────────────────
@@ -571,6 +657,44 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     sidebars.value = next.sidebars
   }
 
+  // ── Changes made in another window ──────────────────────────────────
+
+  /**
+   * Brings in sessions as another window showing the workspace left them: the
+   * sessions in `order` (others are gone), those in `incoming` changed in place,
+   * so editors showing the rest aren't rebuilt. Not an undo step. The tab shown
+   * stays unless it went; there is always one.
+   */
+  function syncSessions(order: readonly string[], incoming: ReadonlyMap<string, Session>) {
+    const open = openSessions.value.map(s => s.id)
+    const shownIndex = open.indexOf(activeId.value)
+    const current = new Map(sessions.value.map(s => [s.id, s]))
+    sessions.value = order.flatMap((id) => {
+      const local = current.get(id)
+      const next = incoming.get(id)
+      if (local && next) reconcile(local, next)
+      return local ?? next ?? []
+    })
+    for (const id of current.keys()) {
+      if (!order.includes(id)) histories.delete(id)
+    }
+    historyVersion.value++
+    if (!openSessions.value.some(s => s.id === activeId.value)) afterTabClosed(activeId.value, Math.max(0, shownIndex))
+  }
+
+  /**
+   * Another window changed a session's flow from `base` to `theirs`: its undo
+   * steps here get that change too, so undoing never takes it back.
+   */
+  function rebaseHistory(sessionId: string, base: Flow, theirs: Flow) {
+    const history = histories.get(sessionId)
+    if (!history || (!history.past.length && !history.future.length)) return
+    const rebase = (snapshot: string) => JSON.stringify(merge3(base, JSON.parse(snapshot) as Flow, theirs).value)
+    history.past = history.past.map(rebase)
+    history.future = history.future.map(rebase)
+    history.lastKey = undefined
+  }
+
   return {
     sessions,
     openSessions,
@@ -588,6 +712,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     redo,
     canUndo,
     canRedo,
+    historyStep,
     select,
     addSession,
     addSessions,
@@ -601,9 +726,14 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     removeBlock,
     moveBlock,
     updateMessage,
+    removeReasoning,
     setRole,
     setSnippets,
     streamMessage,
+    newVersion,
+    showVersion,
+    removeVersion,
+    dropNewVersion,
     addNode,
     updateNode,
     setKey,
@@ -621,6 +751,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     saveMemoryEntries,
     setSidebar,
     replaceAll,
-    restore
+    restore,
+    syncSessions,
+    rebaseHistory
   }
 })

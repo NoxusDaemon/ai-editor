@@ -118,6 +118,40 @@ describe('LM Studio provider', () => {
     expect(onText.mock.calls).toEqual([[' fox.']])
   })
 
+  describe('carrying reasoning on', () => {
+    // A template like Qwen3's, which puts an empty reasoning section before the last reply.
+    const applyPromptTemplate = vi.fn(async (messages: Array<{ role: string, content: string }>) =>
+      messages.map(m => `<|im_start|>${m.role}\n${m.role === 'assistant' ? '<think>\n\n</think>\n\n' : ''}${m.content}<|im_end|>\n`).join(''))
+    const messages = [{ role: 'user' as const, content: 'Capital?' }]
+
+    it('puts the reasoning before the reply so far, in place of the template\'s empty one', async () => {
+      const complete = vi.fn(() => prediction([{ content: ' Paris.', reasoningType: 'none' }], { stopReason: 'eosFound' }))
+      sdk.model.mockResolvedValue({ complete, applyPromptTemplate })
+      const onText = vi.fn()
+
+      await createLmStudioProvider().generate({ model: 'qwen', messages, prefill: 'It is', reasoning: 'France.', signal: new AbortController().signal, onText })
+
+      expect(complete).toHaveBeenCalledWith('<|im_start|>user\nCapital?<|im_end|>\n<|im_start|>assistant\n<think>\nFrance.\n</think>\n\nIt is', expect.not.objectContaining({ reasoningParsing: expect.anything() }))
+      expect(onText.mock.calls).toEqual([[' Paris.']])
+    })
+
+    it('leaves the reasoning open and takes the rest of it out of the text, up to the closing tag', async () => {
+      const complete = vi.fn(() => prediction([
+        { content: ' France, so', reasoningType: 'none' },
+        { content: ' Paris.</think>\n\nParis.', reasoningType: 'none' }
+      ], { stopReason: 'eosFound' }))
+      sdk.model.mockResolvedValue({ complete, applyPromptTemplate })
+      const onText = vi.fn()
+      const onReasoning = vi.fn()
+
+      await createLmStudioProvider().generate({ model: 'qwen', messages, reasoning: 'It is in', thinking: true, signal: new AbortController().signal, onText, onReasoning })
+
+      expect(complete).toHaveBeenCalledWith('<|im_start|>user\nCapital?<|im_end|>\n<|im_start|>assistant\n<think>\nIt is in', expect.objectContaining({ reasoningParsing: expect.objectContaining({ enabled: false }) }))
+      expect(onReasoning.mock.calls.map(c => c[0]).join('')).toBe(' France, so Paris.')
+      expect(onText.mock.calls.map(c => c[0]).join('')).toBe('Paris.')
+    })
+  })
+
   it('formats the chat without leaving out the start token on engines that can’t', async () => {
     const complete = vi.fn(() => prediction([], { stopReason: 'eosFound' }))
     const applyPromptTemplate = vi.fn(async (messages: Array<{ content: string }>, opts?: { omitBosToken?: boolean }) => {

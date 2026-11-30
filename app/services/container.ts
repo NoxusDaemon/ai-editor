@@ -1,11 +1,12 @@
 /**
- * Service registry. Stores reach side effects (the workspace database, files, LLM, dialogs, toasts, clipboard, reloading the page)
- * through these interfaces, so tests can swap in fakes with `provideServices`.
+ * Service registry. Stores reach side effects (the workspace database, files, LLM, dialogs, toasts, clipboard, reloading the page,
+ * opening windows) through these interfaces, so tests can swap in fakes with `provideServices`.
  */
 import type { Clipboard } from './clipboard'
 import type { FileSystem } from './files'
 import type { LlmProvider } from './llm'
 import type { Vault } from './vault'
+import type { Windows } from './windows'
 
 export interface PasswordRequest {
   title: string
@@ -63,6 +64,7 @@ export interface Services {
   dialogs: Dialogs
   clipboard: Clipboard
   page: Page
+  windows: Windows
 }
 
 let services: Services | undefined

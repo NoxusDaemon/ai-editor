@@ -108,6 +108,7 @@ const workspace = useWorkspaceStore()
 const generation = useGenerationStore()
 const flowRun = useFlowRunStore()
 const deleteSession = useDeleteSession()
+const { sessionItems } = useTransferMenu()
 const tablist = useTemplateRef('tablist')
 
 const templateItems: DropdownMenuItem[][] = [
@@ -159,6 +160,7 @@ function menuFor(session: Session): ContextMenuItem[][] {
       { label: 'Rename', icon: 'i-lucide-pencil', onSelect: () => startRename(session) },
       { label: 'Duplicate', icon: 'i-lucide-copy', onSelect: () => workspace.duplicate(session.id) }
     ],
+    sessionItems(session),
     [
       { label: 'Archive', icon: 'i-lucide-archive', onSelect: () => archive(session) },
       { label: 'Delete', icon: 'i-lucide-trash-2', color: 'error', onSelect: () => void remove(session) }

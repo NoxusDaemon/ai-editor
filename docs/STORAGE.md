@@ -16,22 +16,49 @@ The October plan kept files and added atomic saves, a crash-recovery copy and re
 
 | Layer | File | What it does |
 | --- | --- | --- |
-| Rust | `src-tauri/src/vault.rs` | The database: create, open (verifying the key), write a batch of changes in one transaction, list and read runs, rekey, close. Unit-tested against real SQLCipher. |
-| Rust | `src-tauri/src/lib.rs` | Typed commands (`vault_probe`, `vault_create`, `vault_open`, `vault_resume`, `vault_close`, `vault_write`, `vault_runs`, `vault_run`, `vault_change_password`), each checking the path is in the fs scope. Work runs off the main thread, since opening derives the key. |
+| Rust | `src-tauri/src/vault.rs` | The database: create, open (verifying the key), write a batch of changes in one transaction (refused if a row changed since the revision it was based on), list and read runs, copy sessions with their runs and memories from another database, rekey, close. Unit-tested against real SQLCipher. |
+| Rust | `src-tauri/src/workspaces.rs` | Which window shows which open database; tells the other windows showing one what a write changed. Unit-tested. |
+| Rust | `src-tauri/src/lib.rs` | Typed commands (`vault_probe`, `vault_watch`, `vault_create`, `vault_open`, `vault_attach`, `vault_resume`, `vault_close`, `vault_write`, `vault_others`, `vault_copy_sessions`, `vault_peek_meta`, `vault_write_to`, `vault_runs`, `vault_run`, `vault_change_password`) acting on the calling window's workspace, each checking paths are in the fs scope; `window_open`. Work runs off the main thread, since opening derives the key. |
 | Rust | `src-tauri/src/dropped.rs` | Real paths of files dropped on the window (Windows), see below. |
 | Rust | `src-tauri/sqlcipher/` | Builds SQLCipher. |
-| TS | `app/services/vault.ts` | The `Vault` service the stores use; `test/unit/fakes.ts` has an in-memory one. |
-| TS | `app/stores/vault.ts` | Which workspace is open; diffs the workspace against what was last written and writes the changed rows; import and export. |
+| TS | `app/services/vault.ts` | The `Vault` service the stores use; `test/unit/fakes.ts` has an in-memory one that also plays other windows. |
+| TS | `app/stores/vault.ts` | Which workspace this window shows; diffs it against what was last written and writes the changed rows; merges other windows' changes; import and export. |
+| TS | `app/lib/merge.ts` | Three-way merge of JSON (sessions, snippets) and in-place updates of the store's objects. |
+| TS | `app/stores/transfer.ts` | Copying and moving sessions and snippets to a workspace another window shows. |
 
 **Tables:** `meta` (format version, active session, snippet sidebars), `sessions` (one JSON row per session, so an edit rewrites one session, not the workspace; archived sessions stay here, marked by an `archivedAt` field in their JSON), `runs` (saved runs, with a small summary column for listing), `memories` (store-memory entries). Deleting a session deletes its runs and memories in the same transaction. Rust stores the JSON as it gets it; the frontend validates it with zod when reading it back, and leaves rows it can't read untouched.
 
-**Durability:** WAL journal with `synchronous = FULL`, so each committed batch survives a crash or power cut. **Exclusive locking**, so a second window or app instance can't open the same workspace and overwrite it. A failed write is retried every 3 s; closing the workspace or the window asks before giving up on changes that couldn't be written.
+**Durability:** WAL journal with `synchronous = FULL`, so each committed batch survives a crash or power cut. **Exclusive locking**, so no other program can open the same workspace and overwrite it; the app's own windows share one connection (below). A failed write is retried every 3 s; closing the workspace or the window asks before giving up on changes that couldn't be written.
 
 **Encryption:** SQLCipher 4 defaults: AES-256-CBC, HMAC-SHA512 per page, PBKDF2-HMAC-SHA512 with 256,000 iterations. The whole file is encrypted, schema included, so unlike per-row encryption nothing leaks about how many sessions or runs there are or how big they are. The password crosses IPC once, when the file is opened, created or rekeyed, and the app doesn't keep it.
 
-**Page reloads:** the open workspace belongs to the app, not the page, so a reload (the dev server after a code change, or the webview restarting the page) leaves it open. The reloaded page asks for it with `vault_resume` and shows it again without the password, as the page could already read and write it. Before unloading, the page sends its last edits. Opening the workspace again by hand also works: `vault_open` closes the copy held open and reopens it with the password. Nothing of this outlives the launch.
+**Page reloads:** the open workspace belongs to the app, not the page, so a reload (the dev server after a code change, or the webview restarting the page) leaves it open. The reloaded page asks for its window's workspace with `vault_resume` and shows it again without the password, as the page could already read and write it. Before unloading, the page sends its last edits. Opening the workspace again by hand also works: it is shown again as it is. Nothing of this outlives the launch.
 
 **Switching workspaces:** opening or creating another workspace first writes the open one's last changes, then holds writes back until the editor shows the new one, so a late edit (a streamed reply, say) can never be written into the wrong file.
+
+## Several windows
+
+The user can have several windows, each showing a workspace of its own or the same one as another window, and copy or move sessions and snippets between them (November 2026).
+
+**One process.** Every window runs in the one app process: File › New window opens one (`window_open`), and starting the app again only asks the running app for a window (`tauri-plugin-single-instance`). The alternative, separate processes, would have needed shared locking on the file, a way for the processes to tell each other about changes, and a way to hand sessions over between them. In one process the registry in `workspaces.rs` simply owns each open database once, so a file stays locked against other programs, and copying between workspaces is a call between two connections it holds. Development builds share the single-instance lock with an installed copy (same identifier): with the installed app running, `tauri dev` opens a window in it instead of starting.
+
+**What each window keeps to itself:** the tab shown (the `activeId` meta row is written by every window, last one wins, and only read on opening), undo history, runs going on and their streaming state, the run panel and viewports. Everything else (sessions, their order and archive state, snippets, API keys) is shared.
+
+**Showing a workspace another window has open** needs no password (`vault_attach`): it is unlocked in this process already, and every window could reach it through the same commands. The start screen lists the workspaces open in other windows. Closing it in one window (or closing the window) only stops showing it there; the file closes when no window shows it.
+
+**Changes between windows.** Each session and meta row has a revision, kept in memory while the file is open (it starts at 0 for every row on opening, so nothing is stored for it). A window writes its changed rows naming the revision each was based on; `Vault::write` refuses the whole batch if any row has another revision now and returns those rows as they are. Every batch written is sent to the other windows showing the workspace (a `Channel` each page registers with `vault_watch`; a page that reloads registers a new one), with the new revision.
+
+A window receiving a change compares it with what it last knew of the row (its `written` copy) and what it shows:
+
+- No changes here: it takes the other window's version, updating its objects in place (`reconcile`), so editors and selections stay put.
+- Changes here not yet written: a three-way merge (`lib/merge.ts`) with what it last knew as the base. Objects merge key by key, and lists of things with ids (nodes, edges, blocks, snippets) item by item, so changes to different parts never clash; the merged session goes through `parseSession`, which repairs what only the two together break (an edge to a node the other window deleted). A value both changed differently is a real conflict: the other window's version is written already and stays, and this window's version of the whole session is kept as a copy in a new tab, with a message. Snippets both changed are kept twice.
+- Its undo history is rebased the same way (each snapshot gets the other window's change), so undo never takes another window's change back.
+- Deleted there but changed here: it stays, and is written back. Deleted here but changed there: it stays too. Deleting wins only over an unchanged row.
+- Tab order merges as a list: the other window's arrangement if it moved tabs, else this one's, with tabs only one side has after the tab they follow.
+
+A write refused because another window wrote the same rows first does the same with the rows it gets back, then writes again (up to five times in a row before reporting an error and retrying later). Messages that arrive while a window is still opening the workspace are kept and applied once it shows it, skipping what it read already.
+
+**Copying and moving.** A session is copied with `vault_copy_sessions`: the page sends the session JSON under a new id (flows keep their node ids, so saved runs still match), and Rust adds it after the target's sessions with copies of its runs and memories under new ids, in one transaction, then tells the target's windows. Archived sessions stay archived, so they land in the target's archive. A move is that copy, then deleting the original through the usual write, so a failure leaves the session in one place or both, never neither. Moving a session that is running or generating is refused (copying copies it as last written). Snippets are added by the page: it reads the target's `sidebars` row and revision (`vault_peek_meta`), adds the snippet, or a heading with its snippets, under a heading of the same name, and writes it based on that revision (`vault_write_to`), reading again if another window changed it meanwhile.
 
 ## Building SQLCipher without OpenSSL
 

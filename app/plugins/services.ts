@@ -8,6 +8,7 @@ import { createLlmProvider } from '~/services/llm'
 import { appFetch } from '~/services/localHttp'
 import { normaliseOpenAiUrl } from '~/services/openai'
 import { createTauriVault } from '~/services/vault'
+import { createWindows } from '~/services/windows'
 
 const NOTICE_ICONS = {
   success: 'i-lucide-circle-check',
@@ -62,6 +63,7 @@ export default defineNuxtPlugin(() => {
         await useVaultStore().flush()
         window.location.reload()
       }
-    }
+    },
+    windows: createWindows()
   })
 })

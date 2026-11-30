@@ -27,9 +27,11 @@ function partialTag(text: string, tag: string): number {
  * `</think>`) and the reply proper. Only a tag at the very start counts, so a
  * reply that mentions the tags later on is passed through as it is. Tags split
  * across pieces are held back until it is clear what they are.
+ * `thinking` says the reply starts part-way through its reasoning, after the
+ * opening tag: a model carrying on reasoning it was given (see `thinkPrefill`).
  */
-export function createThinkSplitter(onText: (delta: string) => void, onReasoning: (delta: string) => void): ThinkSplitter {
-  let state: 'start' | 'thinking' | 'after' | 'text' = 'start'
+export function createThinkSplitter(onText: (delta: string) => void, onReasoning: (delta: string) => void, { thinking = false } = {}): ThinkSplitter {
+  let state: 'start' | 'thinking' | 'after' | 'text' = thinking ? 'thinking' : 'start'
   let held = ''
 
   function push(delta: string) {
@@ -87,3 +89,22 @@ export function createThinkSplitter(onText: (delta: string) => void, onReasoning
 
   return { push, end }
 }
+
+/**
+ * The start of a reply carried on with its reasoning, as a model that reasons in
+ * `<think>` tags writes it: the reasoning in tags, then the reply so far. With
+ * `thinking` the reasoning ends part-way, its tag left open, so the model carries
+ * the reasoning on before it replies. Without reasoning it is just the reply so far.
+ */
+export function thinkPrefill(reasoning: string, thinking: boolean, reply: string): string {
+  const thought = reasoning.trimStart()
+  if (thinking) return thought ? `${OPEN}\n${thought}` : reply
+  return thought.trimEnd() ? `${OPEN}\n${thought.trimEnd()}\n${CLOSE}\n\n${reply}` : reply
+}
+
+/**
+ * Takes an empty `<think></think>`, or a lone `<think>`, off the end of a
+ * formatted prompt: some prompt templates put one before every assistant reply,
+ * and the reasoning to carry on goes in its place.
+ */
+export const dropEmptyThink = (prompt: string): string => prompt.replace(/<think>\s*(?:<\/think>\s*)?$/, '')

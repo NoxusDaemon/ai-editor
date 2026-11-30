@@ -9,7 +9,7 @@
  */
 import type { ChatMessage, GenerateStats } from '~/lib/blocks'
 import { isLocalHttp } from '~/lib/network'
-import { createThinkSplitter } from '~/lib/think'
+import { createThinkSplitter, thinkPrefill, type ThinkSplitter } from '~/lib/think'
 import type { GenerateRequest, LlmProvider, ModelKind, ModelOption } from './llm'
 import type { Fetch } from './localHttp'
 
@@ -237,7 +237,7 @@ export function createOpenAiProvider(getConfig: () => OpenAiConfig, fetcher: Fet
     }
   }
 
-  async function generate({ model, messages, signal, onText, onReasoning, temperature, maxTokens, jsonSchema, prefill }: GenerateRequest): Promise<GenerateStats> {
+  async function generate({ model, messages, signal, onText, onReasoning, temperature, maxTokens, jsonSchema, prefill = '', reasoning: kept = '', thinking = false }: GenerateRequest): Promise<GenerateStats> {
     const server = config()
     const started = performance.now()
     let firstTokenAt: number | undefined
@@ -252,12 +252,18 @@ export function createOpenAiProvider(getConfig: () => OpenAiConfig, fetcher: Fet
       firstTokenAt ??= performance.now()
       onReasoning?.(delta)
     }
-    // A carried-on reply is already past any reasoning.
-    const reply = prefill ? { push: text, end: () => {} } : createThinkSplitter(text, reasoning)
+    // The reply so far, after its reasoning in tags. A carried-on reply is already past any reasoning,
+    // unless it is the reasoning that is carried on: then it ends at the closing tag.
+    const carried = thinkPrefill(kept, thinking, prefill)
+    const thinkingOn = !!kept && thinking
+    const asText: ThinkSplitter = { push: text, end: () => {} }
+    let reply = thinkingOn
+      ? createThinkSplitter(text, reasoning, { thinking: true })
+      : carried ? asText : createThinkSplitter(text, reasoning)
 
     try {
       // The reply so far goes last, as the assistant's: servers that support it carry it on.
-      const chat: ChatMessage[] = prefill ? [...messages, { role: 'assistant', content: prefill }] : messages
+      const chat: ChatMessage[] = carried ? [...messages, { role: 'assistant', content: carried }] : messages
       const response = await sendChat(server, model, {
         messages: chat,
         stream: true,
@@ -278,7 +284,14 @@ export function createOpenAiProvider(getConfig: () => OpenAiConfig, fetcher: Fet
         const choice = chunk.choices?.[0]
         const delta = choice?.delta
         const thought = delta?.reasoning_content ?? delta?.reasoning
-        if (typeof thought === 'string' && thought) reasoning(thought)
+        if (typeof thought === 'string' && thought) {
+          // A server that takes the reasoning out itself sends only the reply as text, even while reasoning is carried on.
+          if (thinkingOn && reply !== asText) {
+            reply.end()
+            reply = asText
+          }
+          reasoning(thought)
+        }
         if (typeof delta?.content === 'string' && delta.content) reply.push(delta.content)
         if (choice?.finish_reason) finishReason = choice.finish_reason
         if (typeof chunk.usage?.completion_tokens === 'number') predictedTokens = chunk.usage.completion_tokens

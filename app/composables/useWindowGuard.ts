@@ -16,8 +16,11 @@ export function useWindowGuard() {
   const appWindow = getCurrentWindow()
   watch(title, value => void appWindow.setTitle(value), { immediate: true })
 
-  // A reload leaves the workspace open in the app: show it again.
-  onMounted(() => void vault.resume())
+  // Hear what other windows change first, then show the workspace a reload left open in the app.
+  onMounted(async () => {
+    await vault.listen().catch(() => {})
+    await vault.resume()
+  })
   // Before a reload, send the last edits rather than wait for the usual short delay.
   useEventListener(window, 'beforeunload', () => void vault.flush())
 

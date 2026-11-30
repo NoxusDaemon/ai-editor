@@ -5,6 +5,7 @@ export function useAppShortcuts() {
   const generation = useGenerationStore()
   const flowRun = useFlowRunStore()
   const view = useFlowViewStore()
+  const openWindow = useOpenWindow()
 
   /** Inside a zoomed-in segment, Send tries that segment; elsewhere, Run runs the flow. */
   function sendOrRun() {
@@ -27,6 +28,7 @@ export function useAppShortcuts() {
     // Changes are written as they happen; this just doesn't wait for the next write.
     meta_s: { usingInput: true, handler: whenOpen(() => void vault.flush()) },
     meta_o: { usingInput: true, handler: () => void vault.open() },
+    meta_shift_n: { usingInput: true, handler: () => void openWindow() },
     meta_t: { usingInput: true, handler: whenOpen(() => workspace.addSession()) },
     meta_enter: { usingInput: true, handler: whenOpen(sendOrRun) },
     // Text fields keep their own undo.

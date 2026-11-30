@@ -28,6 +28,39 @@ describe('workspace schema', () => {
     expect(JSON.stringify(parseSession(JSON.parse(JSON.stringify(open))))).not.toContain('archivedAt')
   })
 
+  it('keeps a message\'s versions, in files and stored sessions', () => {
+    const session = createDefaultSession('A')
+    const reply = blocksOf(session)!.at(-1)!
+    Object.assign(reply, { content: 'First', versions: ['Second', 'Third'], version: 0 })
+    const file = JSON.parse(serializeWorkspace(workspaceOf([session, createDefaultSession('B')])))
+
+    expect(file.version).toBe(5)
+    expect(blocksOf(parseWorkspace(file).sessions[0]!)!.at(-1)).toEqual({ ...reply })
+    expect(blocksOf(parseSession(JSON.parse(JSON.stringify(session))))!.at(-1)).toEqual({ ...reply })
+    // Messages with one version are stored as they were before versions existed.
+    expect(JSON.stringify(file.sessions[1])).not.toMatch(/"versions?"/)
+  })
+
+  it('keeps the text of a message whose versions are damaged', () => {
+    const session = createDefaultSession('A')
+    Object.assign(blocksOf(session)!.at(-1)!, { content: 'Shown', versions: 'lost', version: -1 })
+    const reply = blocksOf(parseSession(JSON.parse(JSON.stringify(session))))!.at(-1)!
+    expect(reply).toMatchObject({ content: 'Shown', versions: undefined, version: undefined })
+  })
+
+  it('keeps a reply\'s reasoning, and each kept version\'s', () => {
+    const session = createDefaultSession('A')
+    const reply = blocksOf(session)!.at(-1)!
+    Object.assign(reply, { content: 'Lyon.', reasoning: 'Paris? No.', versions: ['Paris.', { content: 'Nice.', reasoning: 'Hmm.' }] })
+    const file = JSON.parse(serializeWorkspace(workspaceOf([session])))
+
+    expect(blocksOf(parseWorkspace(file).sessions[0]!)!.at(-1)).toEqual({ ...reply })
+    expect(blocksOf(parseSession(JSON.parse(JSON.stringify(session))))!.at(-1)).toEqual({ ...reply })
+    // A version stored with no reasoning reads as its text; damaged reasoning is dropped, keeping the text.
+    Object.assign(reply, { reasoning: 42, versions: [{ content: 'Paris.', reasoning: '' }] })
+    expect(blocksOf(parseSession(JSON.parse(JSON.stringify(session))))!.at(-1)).toMatchObject({ content: 'Lyon.', reasoning: undefined, versions: ['Paris.'] })
+  })
+
   it('opens a session whose archive time is damaged as a tab', () => {
     const session = { ...createDefaultSession('A'), archivedAt: 'yesterday' }
     expect(parseSession(JSON.parse(JSON.stringify(session))).archivedAt).toBeUndefined()

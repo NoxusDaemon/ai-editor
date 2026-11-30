@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createConversationFlow } from '~/lib/flow/templates'
-import { createBlock, createSession, type MessageBlock } from '~/lib/workspace'
+import { createBlock, createSession, VERSION_LIMIT, versionCount, versionsOf, type MessageBlock } from '~/lib/workspace'
 import type { GenerateRequest } from '~/services/llm'
 import { useGenerationStore } from '~/stores/generation'
 import { useSettingsStore } from '~/stores/settings'
@@ -127,18 +127,93 @@ describe('generation store', () => {
     ])
   })
 
-  it('keeps model reasoning out of the saved reply', async () => {
+  it('saves the model\'s reasoning with the reply, apart from its text', async () => {
     const { llm, generation, session, segment, messages } = setup()
     llm.generate.mockImplementation(async ({ onText, onReasoning }) => {
-      onReasoning?.('Let me think…')
+      onReasoning?.('\nLet me think…')
       onText('Answer')
       return { stopReason: 'eosFound' }
     })
 
     await generation.send(session.id, segment.id)
 
-    expect(messages().at(-1)!.content).toBe('Answer')
-    expect(generation.runs[segment.id]!.reasoning).toBe('Let me think…')
+    expect(messages().at(-1)).toMatchObject({ content: 'Answer', reasoning: 'Let me think…' })
+  })
+
+  it('carries a reply on after its reasoning, which is sent along but never as part of the conversation', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    const reply = messages().at(-1)!
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Paris is', reasoning: 'Edited: France.' })
+
+    await generation.send(session.id, segment.id)
+    expect(llm.generate).toHaveBeenLastCalledWith(expect.objectContaining({ prefill: 'Paris is', reasoning: 'Edited: France.', thinking: false }))
+
+    // Once the conversation goes on, the reply is sent as its text only.
+    const followUp = workspace.addBlock(session.id, segment.id, 'user')!
+    workspace.updateMessage(session.id, segment.id, followUp.id, { content: 'And Italy?' })
+    await generation.send(session.id, segment.id)
+    const request = llm.generate.mock.calls.at(-1)![0]
+    expect(request.messages).toContainEqual({ role: 'assistant', content: 'Paris is' })
+    expect(request).not.toHaveProperty('reasoning')
+  })
+
+  it('thinks on from reasoning with no reply yet, e.g. stopped part-way', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    const reply = messages().at(-1)!
+    workspace.updateMessage(session.id, segment.id, reply.id, { reasoning: 'First the facts, ' })
+    llm.generate.mockImplementation(async ({ onText, onReasoning }) => {
+      onReasoning?.(' then the answer.')
+      onText('Done.')
+      return { stopReason: 'eosFound' }
+    })
+
+    await generation.send(session.id, segment.id)
+
+    expect(llm.generate).toHaveBeenCalledWith(expect.objectContaining({ reasoning: 'First the facts,', thinking: true }))
+    expect(llm.generate.mock.calls[0]![0]).not.toHaveProperty('prefill')
+    expect(messages().at(-1)).toMatchObject({ content: 'Done.', reasoning: 'First the facts, then the answer.' })
+    expect(messages().at(-1)).not.toHaveProperty('versions')
+  })
+
+  it('keeps a new reply that was stopped while still thinking', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    workspace.removeBlock(session.id, segment.id, messages().at(-1)!.id)
+    llm.generate.mockImplementation(async ({ onReasoning, signal }) => {
+      onReasoning?.('Hmm')
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))))
+      return { stopReason: 'userStopped' }
+    })
+
+    const sending = generation.send(session.id, segment.id)
+    await vi.waitFor(() => expect(llm.generate).toHaveBeenCalled())
+    generation.stop(segment.id)
+    await sending
+
+    expect(messages().at(-1)).toMatchObject({ role: 'assistant', content: '', reasoning: 'Hmm' })
+  })
+
+  it('continues from a point in the reasoning as a new version, or from the caret in the reply after all of it', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    const reply = messages().at(-1)!
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Old answer', reasoning: 'Step one. Step two.' })
+    llm.generate.mockImplementation(async ({ onText }) => {
+      onText(' rest')
+      return { stopReason: 'eosFound' }
+    })
+
+    await generation.send(session.id, segment.id, { blockId: reply.id, reasoning: 'Step one. ' })
+    expect(llm.generate).toHaveBeenLastCalledWith(expect.objectContaining({ reasoning: 'Step one.', thinking: true }))
+    expect(messages().at(-1)).toMatchObject({
+      content: ' rest',
+      reasoning: 'Step one.',
+      versions: [{ content: 'Old answer', reasoning: 'Step one. Step two.' }]
+    })
+
+    await generation.send(session.id, segment.id, { blockId: reply.id, prefix: '' })
+    expect(llm.generate).toHaveBeenLastCalledWith(expect.objectContaining({ reasoning: 'Step one.', thinking: false }))
+    expect(llm.generate.mock.calls.at(-1)![0]).not.toHaveProperty('prefill')
+    expect(messages().at(-1)).toMatchObject({ content: ' rest', reasoning: 'Step one.' })
+    expect(versionCount(messages().at(-1)!)).toBe(3)
   })
 
   it('refuses to send when there is no prompt', async () => {
@@ -199,9 +274,11 @@ describe('generation store', () => {
     }))
     expect(messages()).toHaveLength(count)
     expect(messages().at(-1)!.content).toBe('Once upon a time there was a fox.')
+    // Carrying a reply on replaces nothing, so it stays one version.
+    expect(messages().at(-1)).not.toHaveProperty('versions')
   })
 
-  it('continues a reply from the caret, replacing what came after it as an edit that can be undone', async () => {
+  it('continues a reply from the caret as a new version, keeping the reply as it was', async () => {
     const { llm, workspace, generation, session, segment, messages } = setup()
     const reply = messages().at(-1)!
     workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Paris is the capital. It is small.' })
@@ -214,12 +291,14 @@ describe('generation store', () => {
     await generation.send(session.id, segment.id, { blockId: reply.id, prefix: 'Paris is the capital.' })
 
     expect(llm.generate).toHaveBeenCalledWith(expect.objectContaining({ prefill: 'Paris is the capital.' }))
-    expect(messages().at(-1)!.content).toBe('Paris is the capital. It is large.')
+    expect(messages().at(-1)).toMatchObject({ content: 'Paris is the capital. It is large.', versions: ['Paris is the capital. It is small.'] })
+    // Undo goes back to before the new version.
     workspace.undo(session.id)
     expect(messages().at(-1)!.content).toBe('Paris is the capital. It is small.')
+    expect(messages().at(-1)).not.toHaveProperty('versions')
   })
 
-  it('regenerates a reply from scratch', async () => {
+  it('regenerates a reply from scratch, keeping the earlier one as a version', async () => {
     const { llm, workspace, generation, session, segment, messages } = setup()
     const reply = messages().at(-1)!
     workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Old answer' })
@@ -231,7 +310,239 @@ describe('generation store', () => {
     await generation.send(session.id, segment.id, { blockId: reply.id, prefix: '' })
 
     expect(llm.generate).toHaveBeenCalledWith(expect.not.objectContaining({ prefill: expect.anything() }))
-    expect(messages().at(-1)!.content).toBe('New answer')
+    expect(messages().at(-1)).toMatchObject({ content: 'New answer', versions: ['Old answer'] })
+    expect(generation.runs[segment.id]).toMatchObject({ status: 'done', version: 1, versions: 2 })
+
+    llm.generate.mockImplementation(async ({ onText }) => {
+      onText('Newest answer')
+      return { stopReason: 'eosFound' }
+    })
+    await generation.send(session.id, segment.id, { blockId: reply.id, prefix: '' })
+    expect(messages().at(-1)).toMatchObject({ content: 'Newest answer', versions: ['Old answer', 'New answer'] })
+
+    workspace.undo(session.id)
+    expect(messages().at(-1)).toMatchObject({ content: 'New answer', versions: ['Old answer'] })
+    workspace.redo(session.id)
+    expect(messages().at(-1)).toMatchObject({ content: 'Newest answer', versions: ['Old answer', 'New answer'] })
+  })
+
+  it('carries the conversation on from the version shown', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    const reply = messages().at(-1)!
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Old answer' })
+    llm.generate.mockImplementation(async ({ onText }) => {
+      onText('New answer')
+      return { stopReason: 'eosFound' }
+    })
+    await generation.send(session.id, segment.id, { blockId: reply.id, prefix: '' })
+
+    workspace.showVersion(session.id, segment.id, reply.id, 0)
+    const followUp = workspace.addBlock(session.id, segment.id, 'user')!
+    workspace.updateMessage(session.id, segment.id, followUp.id, { content: 'Why?' })
+    await generation.send(session.id, segment.id)
+
+    expect(llm.generate).toHaveBeenLastCalledWith(expect.objectContaining({
+      messages: [
+        { role: 'user', content: 'Who are you, and what can you do?' },
+        { role: 'assistant', content: 'Old answer' },
+        { role: 'user', content: 'Why?' }
+      ]
+    }))
+    expect(messages().find(m => m.id === reply.id)).toMatchObject({ content: 'Old answer', versions: ['New answer'], version: 0 })
+  })
+
+  it('regenerates from an earlier version as a new last version', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    const reply = messages().at(-1)!
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Second' })
+    workspace.newVersion(session.id, segment.id, reply.id, 'Third')
+    workspace.showVersion(session.id, segment.id, reply.id, 0)
+    llm.generate.mockImplementation(async ({ onText }) => {
+      onText('Fourth')
+      return { stopReason: 'eosFound' }
+    })
+
+    await generation.send(session.id, segment.id, { blockId: reply.id, prefix: '' })
+
+    expect(messages().at(-1)).toMatchObject({ content: 'Fourth', versions: ['Second', 'Third'] })
+  })
+
+  it('keeps a stopped regeneration\'s text as a new version', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    const reply = messages().at(-1)!
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Old answer' })
+    llm.generate.mockImplementation(streamUntilAborted(['Half a']))
+
+    const sending = generation.send(session.id, segment.id, { blockId: reply.id, prefix: '' })
+    await vi.waitFor(() => expect(messages().at(-1)!.content).toBe('Half a'))
+    generation.stop(segment.id)
+    await sending
+
+    expect(generation.runs[segment.id]!.status).toBe('stopped')
+    expect(messages().at(-1)).toMatchObject({ content: 'Half a', versions: ['Old answer'] })
+  })
+
+  it('goes back to the earlier reply when a regeneration is stopped before any text', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    const reply = messages().at(-1)!
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Second' })
+    workspace.newVersion(session.id, segment.id, reply.id, 'Third')
+    workspace.showVersion(session.id, segment.id, reply.id, 0)
+    llm.generate.mockImplementation(streamUntilAborted([]))
+
+    const sending = generation.send(session.id, segment.id, { blockId: reply.id, prefix: '' })
+    await vi.waitFor(() => expect(llm.generate).toHaveBeenCalled())
+    // While it waits for the model, the new, empty version is shown.
+    expect(messages().at(-1)).toMatchObject({ content: '', versions: ['Second', 'Third'] })
+    generation.stop(segment.id)
+    await sending
+
+    expect(messages().at(-1)).toMatchObject({ content: 'Second', versions: ['Third'], version: 0 })
+  })
+
+  it('goes back to the earlier reply when a regeneration fails before any text', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    const reply = messages().at(-1)!
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Old answer' })
+    llm.generate.mockRejectedValue(new Error('LM Studio is not reachable'))
+
+    await generation.send(session.id, segment.id, { blockId: reply.id, prefix: 'Old' })
+
+    expect(generation.runs[segment.id]!.status).toBe('error')
+    expect(messages().at(-1)!.content).toBe('Old answer')
+    expect(messages().at(-1)).not.toHaveProperty('versions')
+  })
+
+  it('stops a regeneration when it is undone, without writing over the earlier reply', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    const reply = messages().at(-1)!
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Old answer' })
+    let signal: AbortSignal | undefined
+    let write: ((delta: string) => void) | undefined
+    llm.generate.mockImplementation(async (request) => {
+      signal = request.signal
+      write = request.onText
+      return streamUntilAborted(['Part'])(request)
+    })
+
+    const sending = generation.send(session.id, segment.id, { blockId: reply.id, prefix: '' })
+    await vi.waitFor(() => expect(messages().at(-1)!.content).toBe('Part'))
+    workspace.undo(session.id)
+    expect(signal?.aborted).toBe(true)
+    write?.(' and more')
+    await sending
+
+    expect(generation.runs[segment.id]!.status).toBe('stopped')
+    expect(messages().at(-1)!.content).toBe('Old answer')
+    expect(messages().at(-1)).not.toHaveProperty('versions')
+    // Redo brings the stopped reply back as it was when undone.
+    workspace.redo(session.id)
+    expect(messages().at(-1)).toMatchObject({ content: 'Part', versions: ['Old answer'] })
+  })
+
+  it('keeps writing a reply into its own version while another one is shown and edited', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    const reply = messages().at(-1)!
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Old answer' })
+    let write: ((delta: string) => void) | undefined
+    llm.generate.mockImplementation(async (request) => {
+      write = request.onText
+      return streamUntilAborted(['Part'])(request)
+    })
+
+    const sending = generation.send(session.id, segment.id, { blockId: reply.id, prefix: '' })
+    await vi.waitFor(() => expect(messages().at(-1)!.content).toBe('Part'))
+    workspace.showVersion(session.id, segment.id, reply.id, 0)
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Old answer, edited' })
+    write?.(' and more')
+    await vi.waitFor(() => expect(messages().at(-1)!.versions).toEqual(['Part and more']))
+    expect(generation.isRunning(segment.id)).toBe(true)
+    expect(messages().at(-1)).toMatchObject({ content: 'Old answer, edited', version: 0 })
+
+    workspace.showVersion(session.id, segment.id, reply.id, 1)
+    write?.(', still')
+    await vi.waitFor(() => expect(messages().at(-1)!.content).toBe('Part and more, still'))
+    generation.stop(segment.id)
+    await sending
+
+    expect(generation.runs[segment.id]!.status).toBe('stopped')
+    expect(messages().at(-1)).toMatchObject({ content: 'Part and more, still', versions: ['Old answer, edited'] })
+  })
+
+  it('keeps writing when a switch made meanwhile is undone, and stops when the new version is', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    const reply = messages().at(-1)!
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Old answer' })
+    let signal: AbortSignal | undefined
+    let write: ((delta: string) => void) | undefined
+    llm.generate.mockImplementation(async (request) => {
+      signal = request.signal
+      write = request.onText
+      return streamUntilAborted(['Part'])(request)
+    })
+
+    const sending = generation.send(session.id, segment.id, { blockId: reply.id, prefix: '' })
+    await vi.waitFor(() => expect(messages().at(-1)!.content).toBe('Part'))
+    workspace.showVersion(session.id, segment.id, reply.id, 0)
+    workspace.undo(session.id)
+    expect(signal?.aborted).toBe(false)
+    write?.(' and more')
+    await vi.waitFor(() => expect(messages().at(-1)!.content).toBe('Part and more'))
+
+    workspace.undo(session.id)
+    expect(signal?.aborted).toBe(true)
+    await sending
+    expect(messages().at(-1)!.content).toBe('Old answer')
+    expect(messages().at(-1)).not.toHaveProperty('versions')
+  })
+
+  it('stops a regeneration when it is undone, even with VERSION_LIMIT versions', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    const reply = messages().at(-1)!
+    const texts = Array.from({ length: VERSION_LIMIT }, (_, i) => `Reply ${i + 1}`)
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: texts[0]! })
+    for (const text of texts.slice(1)) workspace.newVersion(session.id, segment.id, reply.id, text)
+    let signal: AbortSignal | undefined
+    let write: ((delta: string) => void) | undefined
+    llm.generate.mockImplementation(async (request) => {
+      signal = request.signal
+      write = request.onText
+      return streamUntilAborted(['Part'])(request)
+    })
+
+    const sending = generation.send(session.id, segment.id, { blockId: reply.id, prefix: '' })
+    await vi.waitFor(() => expect(messages().at(-1)!.content).toBe('Part'))
+    // The oldest made room, so the block has as many versions as before.
+    expect(versionCount(messages().at(-1)!)).toBe(VERSION_LIMIT)
+    // Past the undo history's limit too, an edit and its undo leave the reply going.
+    workspace.addBlock(session.id, segment.id, 'user')
+    workspace.undo(session.id)
+    expect(signal?.aborted).toBe(false)
+
+    workspace.undo(session.id)
+    expect(signal?.aborted).toBe(true)
+    write?.(' and more')
+    await sending
+    expect(versionsOf(messages().at(-1)!)).toEqual(texts)
+  })
+
+  it('takes back an empty new version without changing the version shown meanwhile', async () => {
+    const { llm, workspace, generation, session, segment, messages } = setup()
+    const reply = messages().at(-1)!
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Second' })
+    workspace.newVersion(session.id, segment.id, reply.id, 'Third')
+    workspace.showVersion(session.id, segment.id, reply.id, 0)
+    llm.generate.mockImplementation(streamUntilAborted([]))
+
+    const sending = generation.send(session.id, segment.id, { blockId: reply.id, prefix: '' })
+    await vi.waitFor(() => expect(llm.generate).toHaveBeenCalled())
+    workspace.showVersion(session.id, segment.id, reply.id, 1)
+    workspace.updateMessage(session.id, segment.id, reply.id, { content: 'Third, edited' })
+    generation.stop(segment.id)
+    await sending
+
+    expect(messages().at(-1)).toEqual(expect.objectContaining({ content: 'Third, edited', versions: ['Second'] }))
+    expect(messages().at(-1)).not.toHaveProperty('version')
   })
 
   it('cancels the run when its session is deleted', async () => {

@@ -29,6 +29,10 @@ tauri = { version = "2.12", features = [] }
 tauri-plugin-clipboard-manager = "2.5"
 tauri-plugin-dialog = "2.8"
 tauri-plugin-fs = "2.7"
+# Starting the app again opens another window of the running one, which owns the open workspaces.
+tauri-plugin-single-instance = "2.4"
+# Ids for runs and memories copied into another workspace.
+uuid = { version = "1", features = ["v4"] }
 
 # The same versions Tauri's WebView2 backend uses, to read dropped files' paths.
 [target.'cfg(windows)'.dependencies]

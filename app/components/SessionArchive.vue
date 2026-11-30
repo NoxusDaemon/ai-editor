@@ -61,6 +61,19 @@
               <span class="w-full truncate text-sm text-default">{{ session.title }}</span>
               <span class="text-xs text-dimmed">Archived {{ formatDate(session.archivedAt) }}</span>
             </button>
+            <UDropdownMenu
+              :items="sessionItems(session)"
+              :content="{ align: 'end' }"
+            >
+              <UButton
+                icon="i-lucide-ellipsis"
+                size="xs"
+                color="neutral"
+                variant="ghost"
+                :aria-label="`Copy or move ${session.title}`"
+                data-testid="archived-menu"
+              />
+            </UDropdownMenu>
             <UButton
               icon="i-lucide-trash-2"
               size="xs"
@@ -91,6 +104,7 @@ const FILTER_FROM = 6
 
 const workspace = useWorkspaceStore()
 const deleteSession = useDeleteSession()
+const { sessionItems } = useTransferMenu()
 
 const open = ref(false)
 const query = ref('')

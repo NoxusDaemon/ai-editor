@@ -10,6 +10,7 @@
 import type { LMStudioClient } from '@lmstudio/sdk'
 import type { ChatMessage, GenerateStats } from '~/lib/blocks'
 import { isLocalAddress } from '~/lib/network'
+import { createThinkSplitter, dropEmptyThink, thinkPrefill } from '~/lib/think'
 import type { Fetch } from './localHttp'
 import { createOpenAiProvider, normaliseOpenAiUrl } from './openai'
 
@@ -33,6 +34,14 @@ export interface GenerateRequest {
   jsonSchema?: object
   /** The reply so far: the model carries on from it instead of starting a new message. Only new text is streamed. */
   prefill?: string
+  /**
+   * The reasoning the reply so far starts with, sent in `<think>` tags before
+   * `prefill`: the model carries on from both. With `thinking` it ends part-way,
+   * and the model carries the reasoning on (streamed to `onReasoning`) before it
+   * replies. Only new reasoning is streamed.
+   */
+  reasoning?: string
+  thinking?: boolean
 }
 
 export type ModelKind = 'llm' | 'embedding'
@@ -149,17 +158,20 @@ const CONTINUE_MARKER = 'AIEDITORCONTINUEHERE'
 
 /**
  * The chat formatted with the model's own prompt template, ending part-way
- * through the assistant's reply. A raw completion from there carries the reply
- * on, where a chat request would start a new message.
+ * through the assistant's reply: its reasoning in `<think>` tags, if any, then
+ * the reply so far. A raw completion from there carries the reply on, where a
+ * chat request would start a new message.
  */
-async function continuationPrompt(llm: LoadedModel, messages: ChatMessage[], prefill: string): Promise<string> {
+async function continuationPrompt(llm: LoadedModel, messages: ChatMessage[], { prefill = '', reasoning = '', thinking = false }: Pick<GenerateRequest, 'prefill' | 'reasoning' | 'thinking'>): Promise<string> {
   const chat = [...messages, { role: 'assistant' as const, content: CONTINUE_MARKER }]
   // The completion adds its own start-of-text token. Some engines (llama-server) can't leave it out, and don't add it here anyway.
   const formatted = await llm.applyPromptTemplate(chat, { omitBosToken: true }).catch(() => llm.applyPromptTemplate(chat))
   // The template may close the assistant's message or add more after it: everything from the marker on goes.
   const at = formatted.lastIndexOf(CONTINUE_MARKER)
   if (at === -1) throw new Error('This model’s prompt template can’t carry on a reply. Use Regenerate instead.')
-  return formatted.slice(0, at) + prefill
+  const head = formatted.slice(0, at)
+  // The reasoning takes the place of any empty reasoning the template puts before a reply.
+  return reasoning ? dropEmptyThink(head) + thinkPrefill(reasoning, thinking, prefill) : head + prefill
 }
 
 export function createLmStudioProvider(getServerUrl: () => string = () => ''): LlmProvider {
@@ -211,7 +223,7 @@ export function createLmStudioProvider(getServerUrl: () => string = () => ''): L
         .sort((a, b) => a.label.localeCompare(b.label))
     }),
 
-    generate: ({ model, messages, signal, onText, onReasoning, temperature, maxTokens, jsonSchema, prefill }) => withClient(async (c) => {
+    generate: ({ model, messages, signal, onText, onReasoning, temperature, maxTokens, jsonSchema, prefill, reasoning, thinking }) => withClient(async (c) => {
       const llm = model ? await c.llm.model(model, { signal }) : await c.llm.model()
       signal.throwIfAborted()
 
@@ -221,12 +233,30 @@ export function createLmStudioProvider(getServerUrl: () => string = () => ''): L
         ...(maxTokens !== undefined && { maxTokens }),
         ...(jsonSchema && { structured: { type: 'json' as const, jsonSchema } })
       }
-      const prediction = prefill
-        ? llm.complete(await continuationPrompt(llm, messages, prefill), options)
+      // Carrying reasoning on, the completion starts inside it, where LM Studio wouldn't see it as
+      // reasoning: it is taken out of the text here instead, up to the closing tag.
+      const thinkingOn = !!reasoning && !!thinking
+      const prediction = prefill || reasoning
+        ? llm.complete(await continuationPrompt(llm, messages, { prefill, reasoning, thinking }), {
+            ...options,
+            ...(thinkingOn && { reasoningParsing: { enabled: false, startString: '<think>', endString: '</think>' } })
+          })
         : llm.respond(messages, options)
-      for await (const fragment of prediction) {
-        if (fragment.reasoningType === 'none') onText(fragment.content)
-        else if (fragment.reasoningType === 'reasoning') onReasoning?.(fragment.content)
+      let reply = thinkingOn ? createThinkSplitter(onText, delta => onReasoning?.(delta), { thinking: true }) : undefined
+      try {
+        for await (const fragment of prediction) {
+          if (fragment.reasoningType === 'none') {
+            if (reply) reply.push(fragment.content)
+            else onText(fragment.content)
+          } else if (fragment.reasoningType === 'reasoning') {
+            // Reasoning LM Studio took out itself after all: the rest of the text is the reply.
+            reply?.end()
+            reply = undefined
+            onReasoning?.(fragment.content)
+          }
+        }
+      } finally {
+        reply?.end()
       }
       const { stats } = await prediction
       return {

@@ -1,5 +1,6 @@
 <template>
-  <div class="flex h-full min-h-0">
+  <!-- `relative overflow-hidden` holds the settings column when it is folded to the edge. -->
+  <div class="relative flex h-full min-h-0 overflow-hidden">
     <div class="min-w-0 flex-1 space-y-6 overflow-y-auto p-6">
       <FlowSection
         title="Documents"
@@ -137,7 +138,7 @@
       </FlowSection>
     </div>
 
-    <aside class="w-80 shrink-0 space-y-6 overflow-y-auto border-l border-default bg-elevated/30 p-4 xl:w-96">
+    <FlowSettingsPanel>
       <FlowSection
         title="Search"
         icon="i-lucide-search"
@@ -267,7 +268,7 @@
           />
         </UFormField>
       </FlowSection>
-    </aside>
+    </FlowSettingsPanel>
   </div>
 </template>
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vault-write-to"
+description = "Enables the vault_write_to command without any pre-configured scope."
+commands.allow = ["vault_write_to"]
+
+[[permission]]
+identifier = "deny-vault-write-to"
+description = "Denies the vault_write_to command without any pre-configured scope."
+commands.deny = ["vault_write_to"]

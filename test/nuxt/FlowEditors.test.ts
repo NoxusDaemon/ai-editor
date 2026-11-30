@@ -7,6 +7,7 @@ import FlowMarkedText from '~/components/flow/FlowMarkedText.vue'
 import FlowNodeFocus from '~/components/flow/FlowNodeFocus.vue'
 import FlowSetEditor from '~/components/flow/FlowSetEditor.vue'
 import type { FlowNode } from '~/lib/flow/types'
+import { useSettingsStore } from '~/stores/settings'
 import { useWorkspaceStore } from '~/stores/workspace'
 import { mountInApp } from './mount'
 
@@ -31,6 +32,9 @@ async function toggle(wrapper: { find: (selector: string) => { exists: () => boo
 describe('flow editors', () => {
   beforeEach(() => {
     useWorkspaceStore().replaceAll([])
+    const settings = useSettingsStore()
+    settings.nodeSettingsOpen = true
+    settings.nodeSettingsPinned = true
   })
 
   it('edits condition cases and checks their expressions', async () => {
@@ -239,5 +243,31 @@ describe('flow editors', () => {
     await key.setValue('greeter')
     await key.trigger('blur')
     expect(workspace.findNode(session.id, segment.id)!.key).toBe('greeter')
+  })
+
+  it('pins, closes and reopens a segment\'s settings column', async () => {
+    const { session } = setup()
+    const segment = session.flow.nodes.find(n => n.kind === 'segment')!
+    const wrapper = await mountInApp(FlowNodeFocus, { sessionId: session.id, node: segment })
+    const settings = useSettingsStore()
+    const column = () => wrapper.find('[data-testid=node-settings]')
+
+    expect(column().exists()).toBe(true)
+    expect(column().text()).toContain('Structured output')
+
+    await wrapper.get('[data-testid=node-settings-pin]').trigger('click')
+    expect(settings.nodeSettingsPinned).toBe(false)
+    expect(wrapper.find('[data-testid=node-settings-rail]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid=node-settings-close]').trigger('click')
+    expect(settings.nodeSettingsOpen).toBe(false)
+    expect(column().exists()).toBe(false)
+    expect(wrapper.find('[data-testid=node-settings-rail]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid=toggle-node-settings]').trigger('click')
+    expect(settings.nodeSettingsOpen).toBe(true)
+    expect(column().exists()).toBe(true)
+    // It comes back as it was: folded to the edge.
+    expect(wrapper.find('[data-testid=node-settings-rail]').exists()).toBe(true)
   })
 })

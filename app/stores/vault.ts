@@ -1,14 +1,15 @@
-import { useDebounceFn } from '@vueuse/core'
+import { createEventHook, useDebounceFn } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { createCipher, DecryptionError } from '~/lib/crypto'
 import { decryptDocument, encodeEncryptedDocument, encodeJsonDocument, inspectDocument } from '~/lib/document'
 import { cloneFlow } from '~/lib/flow/graph'
-import { FILE_VERSION, InvalidDocumentError, parseSession, parseSidebars } from '~/lib/schema'
+import { merge3, mergeOrder, type MergeOptions } from '~/lib/merge'
+import { FILE_VERSION, InvalidDocumentError, parseSession, parseSidebars, readSidebars } from '~/lib/schema'
 import { createDefaultSession, createSidebars, isArchived, type Session, type Sidebars, type Workspace } from '~/lib/workspace'
 import { errorMessage, useServices } from '~/services/container'
 import { withExtension, type DocumentKind, type FileRef } from '~/services/files'
-import { VAULT_PAGE_SIZE, VaultError, type VaultContents, type VaultOp } from '~/services/vault'
+import { VAULT_PAGE_SIZE, VaultError, type OpenedVault, type OpenWorkspace, type VaultChange, type VaultMessage, type VaultOp } from '~/services/vault'
 import { useSettingsStore } from './settings'
 import { useWorkspaceStore } from './workspace'
 
@@ -21,8 +22,17 @@ export const WRITE_MAX_WAIT_MS = 2000
 export const WRITE_RETRY_MS = 3000
 /** New passwords must be at least this long. */
 export const MIN_PASSWORD_LENGTH = 8
+/** A write refused because another window changed the same rows is merged and tried again this often before giving up for now. */
+export const MERGE_ATTEMPTS = 5
 
-/** What the database holds, as last written: rows compared by their JSON. */
+/**
+ * Meta rows every window showing the workspace shares, merged when two change
+ * them. The others (the tab shown) are each window's own: written, never taken
+ * from another window.
+ */
+const SHARED_META = new Set(['sidebars', 'apiKeys'])
+
+/** What the database holds, as last written or heard from another window: rows compared by their JSON. */
 interface Written {
   sessions: Map<string, { position: number, data: string }>
   meta: Map<string, string>
@@ -33,10 +43,15 @@ interface Snapshot {
   meta: Map<string, string>
 }
 
+type SessionChange = Extract<VaultChange, { kind: 'session' }>
+
 const emptyWritten = (): Written => ({ sessions: new Map(), meta: new Map() })
 
+const sessionKey = (id: string) => `s:${id}`
+const metaKey = (key: string) => `m:${key}`
+
 /** The API keys a workspace holds, ignoring anything that isn't a key for a server. */
-function parseApiKeys(stored: string | undefined): Record<string, string> {
+function parseApiKeys(stored: string | undefined | null): Record<string, string> {
   try {
     const parsed: unknown = JSON.parse(stored ?? '{}')
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
@@ -45,6 +60,13 @@ function parseApiKeys(stored: string | undefined): Record<string, string> {
     return {}
   }
 }
+
+/** A session as plain JSON, the way the database holds it once read. */
+const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value))
+
+/** Rows' ids in tab order. */
+const rowOrder = (rows: Written['sessions']) =>
+  [...rows].sort(([a, x], [b, y]) => x.position - y.position || (a < b ? -1 : a > b ? 1 : 0)).map(([id]) => id)
 
 /** The user chose to keep the open workspace rather than lose its unwritten changes. */
 class SwitchCancelled extends Error {}
@@ -60,10 +82,15 @@ function isExport(bytes: Uint8Array, name: string): boolean {
 }
 
 /**
- * The open workspace: an encrypted database file, picked or dropped every time
- * the app starts. Every change is written into it as it happens, so there is
- * nothing to save and nothing to lose in a crash. Exported files (JSON or
- * `.aienc`) can be imported as sessions, and sessions exported to them.
+ * The workspace this window shows: an encrypted database file, picked or
+ * dropped every time the app starts. Every change is written into it as it
+ * happens, so there is nothing to save and nothing to lose in a crash.
+ * Exported files (JSON or `.aienc`) can be imported as sessions, and sessions
+ * exported to them.
+ *
+ * Other windows may show the same workspace. What they write arrives here and
+ * is merged with this window's changes not yet written; a write refused
+ * because another window changed the same rows first is merged and sent again.
  */
 export const useVaultStore = defineStore('vault', () => {
   const workspace = useWorkspaceStore()
@@ -83,6 +110,9 @@ export const useVaultStore = defineStore('vault', () => {
    * encrypted with it; never exported, and never in local storage.
    */
   const apiKeys = ref<Record<string, string>>({})
+  /** Workspaces open in other windows, to copy or move sessions and snippets to. */
+  const others = ref<OpenWorkspace[]>([])
+  const runsChanged = createEventHook<string>()
 
   function setApiKey(server: string, key: string) {
     const others = Object.entries(apiKeys.value).filter(([address]) => address !== server)
@@ -90,6 +120,12 @@ export const useVaultStore = defineStore('vault', () => {
   }
 
   let written = emptyWritten()
+  /** Each row's revision as this window last knew it, deleted rows included: what writes are based on. */
+  let revisions = new Map<string, number>()
+  /** The app's number for the workspace shown, to tell its messages from those of one shown before. */
+  let vaultId: number | null = null
+  /** Messages for a workspace being opened, which may arrive before it is shown. */
+  let early: Extract<VaultMessage, { kind: 'changes' }>[] = []
   let writes: Promise<boolean> = Promise.resolve(true)
   let retry: ReturnType<typeof setTimeout> | undefined
   /**
@@ -117,26 +153,32 @@ export const useVaultStore = defineStore('vault', () => {
     }
   }
 
+  const base = (key: string) => revisions.get(key) ?? 0
+
   function diff(next: Snapshot): VaultOp[] {
     const ops: VaultOp[] = []
     for (const { id, position, data } of next.sessions) {
       const before = written.sessions.get(id)
-      if (before?.data !== data || before.position !== position) ops.push({ op: 'putSession', id, position, data })
+      if (before?.data !== data || before.position !== position) ops.push({ op: 'putSession', id, position, data, base: base(sessionKey(id)) })
     }
     const ids = new Set(next.sessions.map(session => session.id))
     for (const id of written.sessions.keys()) {
-      if (!ids.has(id)) ops.push({ op: 'deleteSession', id })
+      if (!ids.has(id)) ops.push({ op: 'deleteSession', id, base: base(sessionKey(id)) })
     }
     for (const [key, value] of next.meta) {
-      if (written.meta.get(key) !== value) ops.push({ op: 'putMeta', key, value })
+      if (written.meta.get(key) !== value) ops.push({ op: 'putMeta', key, value, ...(SHARED_META.has(key) && { base: base(metaKey(key)) }) })
     }
     return ops
   }
 
-  function remember(next: Snapshot) {
+  function remember(next: Snapshot, ops: VaultOp[], revision: number) {
     written = {
       sessions: new Map(next.sessions.map(({ id, position, data }) => [id, { position, data }])),
       meta: new Map(next.meta)
+    }
+    for (const op of ops) {
+      if (op.op === 'putSession' || op.op === 'deleteSession') revisions.set(sessionKey(op.id), revision)
+      else if (op.op === 'putMeta' || op.op === 'deleteMeta') revisions.set(metaKey(op.key), revision)
     }
   }
 
@@ -155,18 +197,28 @@ export const useVaultStore = defineStore('vault', () => {
     clearTimeout(retry)
     return enqueue(async () => {
       if (!file.value || switching) return true
-      const next = snapshot()
-      const ops = diff(next)
-      if (!ops.length) return true
       const failedBefore = status.value === 'error'
-      status.value = 'saving'
       try {
-        await useServices().vault.write(ops)
-        remember(next)
-        status.value = 'idle'
-        lastError.value = null
-        lastSavedAt.value = new Date()
-        return true
+        for (let attempt = 1; ; attempt++) {
+          const next = snapshot()
+          const ops = diff(next)
+          if (!ops.length) {
+            if (status.value === 'saving') status.value = 'idle'
+            return true
+          }
+          status.value = 'saving'
+          const result = await useServices().vault.write(ops)
+          if (!result.conflicts.length) {
+            remember(next, ops, result.revision)
+            status.value = 'idle'
+            lastError.value = null
+            lastSavedAt.value = new Date()
+            return true
+          }
+          // Another window wrote some of these rows first: take its changes in and try again.
+          applyChanges(result.conflicts)
+          if (attempt >= MERGE_ATTEMPTS) throw new Error('Another window keeps changing the same sessions at the same time.')
+        }
       } catch (error) {
         status.value = 'error'
         lastError.value = errorMessage(error)
@@ -199,10 +251,194 @@ export const useVaultStore = defineStore('vault', () => {
     if (file.value) void scheduleFlush()
   }, { deep: true })
 
+  // ── Changes from other windows ──────────────────────────────────────
+
+  /** Takes in rows another window wrote (or that a refused write found changed), merged with this window's changes. */
+  function applyChanges(changes: VaultChange[]) {
+    const sessions: SessionChange[] = []
+    for (const change of changes) {
+      if (change.kind === 'runs') {
+        void runsChanged.trigger(change.sessionId)
+        continue
+      }
+      const key = change.kind === 'session' ? sessionKey(change.id) : metaKey(change.key)
+      // Already known: it is this window's own write, or one taken in before.
+      if (change.revision <= base(key)) continue
+      revisions.set(key, change.revision)
+      if (change.kind === 'session') sessions.push(change)
+      else applyMeta(change.key, change.value)
+    }
+    if (sessions.length) applySessions(sessions)
+  }
+
+  /**
+   * Merges a shared meta row: `known` is what this window last knew, `ours`
+   * what it shows, `theirs` what another window wrote. Without changes here,
+   * that is simply `theirs`.
+   */
+  function mergeShared<T>(known: T, ours: T, theirs: T, options?: MergeOptions): { value: T, changedHere: boolean } {
+    const changedHere = JSON.stringify(ours) !== JSON.stringify(known)
+    return { value: changedHere ? merge3(plain(known), plain(ours), theirs, options).value : theirs, changedHere }
+  }
+
+  /** JSON text as a value, or `null` if it isn't JSON. */
+  function parsed(text: string | undefined): unknown {
+    try {
+      return text === undefined ? null : JSON.parse(text)
+    } catch {
+      return null
+    }
+  }
+
+  function applyMeta(key: string, value: string | null) {
+    const known = written.meta.get(key)
+    if (value === null) written.meta.delete(key)
+    else written.meta.set(key, value)
+    if (key === 'sidebars' && value !== null) {
+      // Unreadable: leave the snippets shown as they are.
+      const theirs = readSidebars(parsed(value))
+      if (!theirs) return
+      const before = readSidebars(parsed(known)) ?? createSidebars()
+      // A snippet both windows changed is kept twice rather than lost.
+      const merged = mergeShared(before, workspace.sidebars, theirs, { copy: item => ({ ...item, id: crypto.randomUUID() }) })
+      workspace.setSidebar('left', merged.value.left)
+      workspace.setSidebar('right', merged.value.right)
+      if (!merged.changedHere) written.meta.set(key, JSON.stringify(workspace.sidebars))
+    } else if (key === 'apiKeys') {
+      const merged = mergeShared(parseApiKeys(known), apiKeys.value, parseApiKeys(value))
+      apiKeys.value = merged.value
+      if (!merged.changedHere && value !== null) written.meta.set(key, JSON.stringify(apiKeys.value))
+    }
+  }
+
+  function applySessions(changes: SessionChange[]) {
+    const { dialogs } = useServices()
+    const baseOrder = rowOrder(written.sessions)
+    const incoming = new Map<string, Session>()
+    /** Taken as the other window left them: they count as written as they now serialise. */
+    const adopted = new Set<string>()
+    const removed = new Set<string>()
+    const copies: { after: string, copy: Session }[] = []
+    const keptDeleted: string[] = []
+
+    for (const change of changes) {
+      const known = written.sessions.get(change.id)
+      const local = workspace.findSession(change.id)
+      const ours = local ? JSON.stringify(local) : undefined
+      // Changes here not yet written: an edit, or deleting it.
+      const changedHere = local ? ours !== known?.data : known !== undefined
+
+      if (!change.row) {
+        written.sessions.delete(change.id)
+        if (!local) continue
+        if (changedHere) keptDeleted.push(local.title)
+        else removed.add(change.id)
+        continue
+      }
+
+      let theirs: Session
+      try {
+        theirs = parseSession(JSON.parse(change.row.data))
+      } catch {
+        // A session this version can't read is left as it is here.
+        continue
+      }
+      const onlyMoved = known?.data === change.row.data
+      written.sessions.set(change.id, { ...change.row })
+      if (!local) {
+        // Deleted here meanwhile: deleting wins, unless the other window changed it.
+        if (known && onlyMoved) continue
+        incoming.set(change.id, theirs)
+        adopted.add(change.id)
+        continue
+      }
+      const before = known ? plain(parseSession(JSON.parse(known.data))) : theirs
+      workspace.rebaseHistory(change.id, before.flow, theirs.flow)
+      if (!changedHere) {
+        incoming.set(change.id, theirs)
+        adopted.add(change.id)
+        continue
+      }
+      const merged = merge3(before, plain(local), plain(theirs))
+      let session: Session
+      try {
+        // Repairs what only the two together break, e.g. an edge to a node the other window deleted.
+        session = parseSession(merged.value)
+      } catch {
+        session = theirs
+        merged.conflicts.push('(whole session)')
+      }
+      incoming.set(change.id, session)
+      if (merged.conflicts.length) {
+        // Both changed the same thing: the other window's version is written already, so this window's is kept as a copy.
+        copies.push({ after: change.id, copy: { ...plain(local), id: crypto.randomUUID(), title: `${local.title} (this window's version)` } })
+      }
+    }
+
+    const oursOrder = workspace.sessions.map(session => session.id)
+    const keep = new Set([...oursOrder.filter(id => !removed.has(id)), ...incoming.keys()])
+    const order = mergeOrder(baseOrder, oursOrder, rowOrder(written.sessions), keep)
+    for (const { after, copy } of copies) {
+      order.splice(order.indexOf(after) + 1, 0, copy.id)
+      incoming.set(copy.id, copy)
+    }
+    workspace.syncSessions(order, incoming)
+    for (const id of adopted) {
+      const session = workspace.findSession(id)
+      const row = written.sessions.get(id)
+      if (session && row) row.data = JSON.stringify(session)
+    }
+
+    for (const { after, copy } of copies) {
+      dialogs.notify({
+        title: `${workspace.findSession(after)?.title ?? 'A session'} was changed in another window at the same time`,
+        description: `Both versions are kept: this window's is in a new tab, ${copy.title}.`,
+        color: 'warning'
+      })
+    }
+    for (const title of keptDeleted) {
+      dialogs.notify({
+        title: `${title} was deleted in another window`,
+        description: 'It had changes here that weren\'t written yet, so it is kept.',
+        color: 'warning'
+      })
+    }
+  }
+
+  async function refreshOthers() {
+    try {
+      others.value = await useServices().vault.others()
+    } catch {
+      // Only the copy and move menus need the list, and they show what is known.
+    }
+  }
+
+  function onMessage(message: VaultMessage) {
+    if (message.kind === 'workspaces') {
+      void refreshOthers()
+      return
+    }
+    // For a workspace this window is opening and doesn't show yet.
+    if (vaultId === null || message.vault > vaultId) {
+      early.push(message)
+      return
+    }
+    void enqueue(async () => {
+      if (message.vault === vaultId && file.value) applyChanges(message.changes)
+      return true
+    })
+  }
+
+  /** Hears what other windows change, and which workspaces are open in them. Once, as the page starts. */
+  async function listen() {
+    await useServices().vault.watch(onMessage)
+    await refreshOthers()
+  }
+
   // ── Opening, creating and closing ───────────────────────────────────
 
   /** Shows a workspace's contents. Sessions that can't be read are left in the file untouched. */
-  function adopt(target: FileRef, contents: VaultContents): number {
+  function adopt(target: FileRef, contents: OpenedVault): number {
     const version = Number(contents.meta.format ?? FILE_VERSION)
     if (version > FILE_VERSION) {
       throw new InvalidDocumentError(`This workspace was saved by a newer version of AI Editor (format v${version}).`)
@@ -233,10 +469,19 @@ export const useVaultStore = defineStore('vault', () => {
       sessions: new Map(snapshot().sessions.filter(row => loaded.has(row.id)).map(({ id, position, data }) => [id, { position, data }])),
       meta: new Map(Object.entries(contents.meta))
     }
+    revisions = new Map([
+      ...contents.sessions.map(row => [sessionKey(row.id), row.revision ?? 0] as const),
+      ...Object.entries(contents.metaRevisions ?? {}).map(([key, revision]) => [metaKey(key), revision] as const)
+    ])
+    vaultId = contents.vault
     file.value = target
     status.value = 'idle'
     lastError.value = null
     lastSavedAt.value = null
+    const caughtUp = early.filter(message => message.vault === contents.vault)
+    early = []
+    for (const message of caughtUp) applyChanges(message.changes)
+    void refreshOthers()
     return unreadable
   }
 
@@ -259,13 +504,18 @@ export const useVaultStore = defineStore('vault', () => {
     clearTimeout(retry)
     file.value = null
     written = emptyWritten()
+    revisions = new Map()
+    vaultId = null
     status.value = 'idle'
     lastError.value = null
     apiKeys.value = {}
     workspace.restore({ sessions: [], sidebars: createSidebars() })
   }
 
-  /** Closes the workspace, back to the start screen. `false` if the user kept it open. */
+  /**
+   * Closes the workspace in this window, back to the start screen (other
+   * windows showing it keep it open). `false` if the user kept it open.
+   */
   async function close(): Promise<boolean> {
     if (!file.value) return true
     if (!await settle()) return false
@@ -274,6 +524,7 @@ export const useVaultStore = defineStore('vault', () => {
       await useServices().vault.close().catch(error => report('Could not close the workspace cleanly', error))
       return true
     })
+    void refreshOthers()
     return true
   }
 
@@ -317,8 +568,8 @@ export const useVaultStore = defineStore('vault', () => {
     busy.value = true
     try {
       await switchTo(async () => {
-        await vault.create(target.path, password)
-        adopt(target, { meta: {}, sessions: [], memories: [] })
+        const id = await vault.create(target.path, password)
+        adopt(target, { vault: id, path: target.path, meta: {}, sessions: [], memories: [] })
       })
       workspace.restore(seed ?? { sessions: [createDefaultSession('Session 1', settings.defaultModel)], sidebars: createSidebars() })
       await flush()
@@ -332,8 +583,8 @@ export const useVaultStore = defineStore('vault', () => {
   }
 
   /**
-   * Picks up the workspace that was open before the page reloaded: it is still
-   * open (and unlocked) in the app, which would otherwise refuse to open it again.
+   * Picks up the workspace this window showed before the page reloaded: it is
+   * still open (and unlocked) in the app, which would otherwise refuse to open it again.
    */
   async function resume(): Promise<boolean> {
     if (file.value) return true
@@ -341,7 +592,7 @@ export const useVaultStore = defineStore('vault', () => {
     try {
       const resumed = await useServices().vault.resume()
       if (!resumed) return false
-      adopt({ path: resumed.path, name: resumed.path.split(/[\\/]/).pop() || resumed.path }, resumed.contents)
+      adopt({ path: resumed.path, name: resumed.path.split(/[\\/]/).pop() || resumed.path }, resumed)
       return true
     } catch (error) {
       report('Could not reopen the workspace', error)
@@ -351,28 +602,35 @@ export const useVaultStore = defineStore('vault', () => {
     }
   }
 
-  /** Asks for the password and opens the workspace at `target`. */
+  /**
+   * Opens the workspace at `target`: straight away if another window has it
+   * open (it is unlocked already), else after asking for its password.
+   */
   async function unlock(target: FileRef): Promise<boolean> {
     const { dialogs, vault } = useServices()
     if (target.path === file.value?.path) return true
-    let contents: VaultContents | undefined
+    // Set inside callbacks, so not narrowed by this first value.
+    let contents = null as OpenedVault | null
     busy.value = true
     try {
       const unreadable = await switchTo(async () => {
-        await dialogs.askPassword({
-          title: `Unlock ${target.name}`,
-          description: 'Enter the workspace\'s password.',
-          submitLabel: 'Unlock',
-          verify: async (candidate) => {
-            try {
-              contents = await vault.open(target.path, candidate)
-              return true
-            } catch (error) {
-              if (error instanceof VaultError && error.kind === 'wrongPassword') return false
-              throw error
+        contents = await vault.attach(target.path)
+        if (!contents) {
+          await dialogs.askPassword({
+            title: `Unlock ${target.name}`,
+            description: 'Enter the workspace\'s password.',
+            submitLabel: 'Unlock',
+            verify: async (candidate) => {
+              try {
+                contents = await vault.open(target.path, candidate)
+                return true
+              } catch (error) {
+                if (error instanceof VaultError && error.kind === 'wrongPassword') return false
+                throw error
+              }
             }
-          }
-        })
+          })
+        }
         return contents ? adopt(target, contents) : null
       })
       if (unreadable === null) return false
@@ -425,6 +683,11 @@ export const useVaultStore = defineStore('vault', () => {
       report('Could not open the file', error)
       return false
     }
+  }
+
+  /** Shows a workspace another window has open, without its password. */
+  function openShared(target: OpenWorkspace): Promise<boolean> {
+    return unlock({ name: target.name, path: target.path })
   }
 
   /** Opens or imports a dropped file. Exported files can be imported straight from their contents. */
@@ -585,15 +848,20 @@ export const useVaultStore = defineStore('vault', () => {
     isOpen,
     apiKeys,
     setApiKey,
+    others,
+    onRunsChanged: runsChanged.on,
     busy,
     status,
     lastError,
     lastSavedAt,
+    listen,
+    refreshOthers,
     flush,
     write,
     create,
     open,
     openPath,
+    openShared,
     openDropped,
     resume,
     close,

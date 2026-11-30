@@ -102,6 +102,45 @@ describe('workspace store', () => {
     expect(blocks()[1]).not.toHaveProperty('items')
   })
 
+  it('switches between and deletes a message\'s versions, as edits that can be undone', () => {
+    const { workspace, session, segment } = setup()
+    const id = segment.kind === 'segment' ? segment.blocks.at(-1)!.id : ''
+    const reply = () => workspace.findBlock(session.id, segment.id, id, 'message')!
+    workspace.updateMessage(session.id, segment.id, id, { content: 'First' })
+    workspace.newVersion(session.id, segment.id, id, 'Second')
+    workspace.newVersion(session.id, segment.id, id, 'Third')
+    expect(reply()).toMatchObject({ content: 'Third', versions: ['First', 'Second'] })
+    expect(reply()).not.toHaveProperty('version')
+
+    // Flipping through versions in quick succession is one undo step.
+    workspace.showVersion(session.id, segment.id, id, 1)
+    workspace.showVersion(session.id, segment.id, id, 0)
+    workspace.showVersion(session.id, segment.id, id, 5) // out of range: ignored
+    expect(reply()).toMatchObject({ content: 'First', versions: ['Second', 'Third'], version: 0 })
+    workspace.undo(session.id)
+    expect(reply()).toMatchObject({ content: 'Third', versions: ['First', 'Second'] })
+    workspace.redo(session.id)
+
+    // Editing by hand changes the version shown, which keeps the edit.
+    workspace.updateMessage(session.id, segment.id, id, { content: 'First, edited' })
+    workspace.showVersion(session.id, segment.id, id, 2)
+    expect(reply().content).toBe('Third')
+    workspace.showVersion(session.id, segment.id, id, 0)
+    expect(reply().content).toBe('First, edited')
+
+    workspace.removeVersion(session.id, segment.id, id)
+    expect(reply()).toMatchObject({ content: 'Second', versions: ['Third'], version: 0 })
+    workspace.removeVersion(session.id, segment.id, id)
+    expect(reply()).toMatchObject({ content: 'Third' })
+    expect(reply()).not.toHaveProperty('versions')
+    expect(reply()).not.toHaveProperty('version')
+    workspace.removeVersion(session.id, segment.id, id) // the only one stays
+
+    expect(reply().content).toBe('Third')
+    workspace.undo(session.id)
+    expect(reply()).toMatchObject({ content: 'Second', versions: ['Third'], version: 0 })
+  })
+
   it('adds, connects and removes nodes', () => {
     const { workspace, session, flow } = setup()
     const condition = workspace.addNode(session.id, 'condition', { x: 10.4, y: 20.6 })!

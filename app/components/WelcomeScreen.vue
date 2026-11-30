@@ -15,6 +15,30 @@
         </p>
       </div>
 
+      <div
+        v-if="vault.others.length"
+        class="space-y-2 rounded-xl border border-default p-3 text-start"
+        data-testid="open-elsewhere"
+      >
+        <p class="text-xs text-muted">
+          Already open in another window, so no password is needed:
+        </p>
+        <UButton
+          v-for="other in vault.others"
+          :key="other.path"
+          :label="other.name"
+          :title="other.path"
+          icon="i-lucide-lock-keyhole-open"
+          color="neutral"
+          variant="soft"
+          block
+          class="justify-start"
+          :disabled="vault.busy"
+          data-testid="open-shared"
+          @click="vault.openShared(other)"
+        />
+      </div>
+
       <div class="flex flex-col gap-2">
         <UButton
           label="Open workspace…"

@@ -11,7 +11,7 @@ const tauri = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({ invoke: tauri.invoke }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: tauri.open, save: tauri.save }))
 vi.mock('@tauri-apps/plugin-fs', () => ({ readFile: tauri.readFile }))
-vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }))
+vi.mock('@tauri-apps/api/webviewWindow', () => ({ getCurrentWebviewWindow: () => ({ listen: vi.fn() }) }))
 
 describe('file helpers', () => {
   it('extracts file names from Windows and POSIX paths', () => {

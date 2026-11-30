@@ -8,7 +8,7 @@
     :mention="false"
     :extensions="[ReserveAppShortcuts, SnippetDrop, ContinueShortcut]"
     class="w-full"
-    :ui="{ base: 'min-h-12 px-4 py-3 text-sm/6' }"
+    :ui="{ base: compact ? 'min-h-6 py-1 text-sm/6 text-muted' : 'min-h-12 px-4 py-3 text-sm/6' }"
     @focusin="hasCaret = true"
   />
 </template>
@@ -71,6 +71,8 @@ const props = defineProps<{
   readonly?: boolean
   /** Mod-Shift-Enter asks to carry the text on from the caret (a model's reply). */
   continuable?: boolean
+  /** Less padding and quieter text, for an editor inside another part of a block (a reply's thinking). */
+  compact?: boolean
 }>()
 const emit = defineEmits<{ continue: [prefix: string] }>()
 
@@ -95,7 +97,12 @@ const ContinueShortcut = Extension.create({
   })
 })
 
-defineExpose({ textBeforeCaret, hasCaret })
+/** Puts the caret at the end of the text. */
+function focus() {
+  editor.value?.editor?.commands.focus('end')
+}
+
+defineExpose({ textBeforeCaret, hasCaret, focus })
 
 watch(
   () => [editor.value?.editor, props.readonly] as const,

@@ -1,12 +1,13 @@
 <template>
-  <div class="flex h-full min-h-0">
+  <!-- `relative overflow-hidden` holds the settings column when it is folded to the edge. -->
+  <div class="relative flex h-full min-h-0 overflow-hidden">
     <SegmentBlocks
       :session-id="sessionId"
       :segment="node"
       class="min-w-0 flex-1"
     />
 
-    <aside class="w-80 shrink-0 space-y-6 overflow-y-auto border-l border-default bg-elevated/30 p-4 xl:w-96">
+    <FlowSettingsPanel>
       <FlowMergeEditor
         v-if="incoming > 1 || node.score.enabled"
         :session-id="sessionId"
@@ -140,7 +141,7 @@
       >
         <FlowStepDetails :step="lastStep" />
       </FlowSection>
-    </aside>
+    </FlowSettingsPanel>
   </div>
 </template>
 

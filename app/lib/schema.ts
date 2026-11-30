@@ -15,6 +15,15 @@
  * Sessions may carry `archivedAt` (v5, optional): an archived session has no tab.
  * It needs no new version: without it a session is open, and versions of the app
  * that don't know it drop it and show the session as a tab.
+ *
+ * Message blocks may carry `versions` and `version` (v5, optional): replies kept
+ * when a reply was regenerated. `content` is still the version shown, so versions
+ * of the app that don't know them drop the others and send the same text.
+ *
+ * Message blocks may carry `reasoning` (v5, optional): the reasoning of the reply
+ * shown. A kept version with reasoning is `{ content, reasoning }` instead of its
+ * text; versions of the app that don't know these drop them (and so all kept
+ * versions), keeping the reply shown.
  */
 import { z } from 'zod'
 import { sanitizeFlow } from './flow/graph'
@@ -36,6 +45,7 @@ import {
   createSidebars,
   createSnippet,
   MESSAGE_ROLES,
+  toVersion,
   type Block,
   type MessageRole,
   type Session,
@@ -55,7 +65,20 @@ export class InvalidDocumentError extends Error {
 
 const idSchema = z.string().min(1)
 
-const messageBlockSchema = z.object({ id: idSchema, kind: z.literal('message'), role: z.enum(MESSAGE_ROLES), content: z.string() })
+const messageBlockSchema = z.object({
+  id: idSchema,
+  kind: z.literal('message'),
+  role: z.enum(MESSAGE_ROLES),
+  content: z.string(),
+  // A reply's reasoning (v5, optional).
+  reasoning: z.string().optional().catch(undefined),
+  // Kept replies (v5, optional): their text, or their text and reasoning. An index out of range shows the nearest version.
+  versions: z.array(z.union([
+    z.string(),
+    z.object({ content: z.string(), reasoning: z.string() }).transform(({ content, reasoning }) => toVersion(content, reasoning))
+  ])).optional().catch(undefined),
+  version: z.number().int().nonnegative().optional().catch(undefined)
+})
 
 const snippetItemsSchema = z.array(z.discriminatedUnion('kind', [
   z.object({ id: idSchema, kind: z.literal('snippet'), text: z.string() }),
@@ -381,8 +404,13 @@ export function parseSession(input: unknown): Session {
 
 /** The snippet sidebars as a workspace database stores them; empty ones if damaged. */
 export function parseSidebars(input: unknown): Sidebars {
+  return readSidebars(input) ?? createSidebars()
+}
+
+/** The snippet sidebars as a workspace database stores them; `null` if damaged. */
+export function readSidebars(input: unknown): Sidebars | null {
   const parsed = sidebarsSchema.safeParse(input)
-  return parsed.success ? parsed.data : createSidebars()
+  return parsed.success ? parsed.data : null
 }
 
 export function serializeWorkspace({ sessions, sidebars }: Workspace, space?: number): string {

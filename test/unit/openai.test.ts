@@ -170,6 +170,30 @@ describe('OpenAI-compatible provider', () => {
     expect(text()).toBe('<think> fox')
   })
 
+  it('sends the reasoning a carried-on reply starts with, in tags before it', async () => {
+    fetchMock.mockResolvedValue(stream([delta({ content: ' fox.' })]))
+    const { result, text } = generate({ prefill: 'Once there was a', reasoning: '\nA story about a fox.\n' })
+    await result
+    expect(sent().body.messages.at(-1)).toEqual({ role: 'assistant', content: '<think>\nA story about a fox.\n</think>\n\nOnce there was a' })
+    expect(text()).toBe(' fox.')
+  })
+
+  it('carries reasoning on, with the tag left open, then replies after the closing tag', async () => {
+    fetchMock.mockResolvedValue(stream([delta({ content: ' a fox, I think.</th' }), delta({ content: 'ink>\n\nA fox.' })]))
+    const { result, text, reasoning } = generate({ reasoning: 'It is', thinking: true })
+    await result
+    expect(sent().body.messages.at(-1)).toEqual({ role: 'assistant', content: '<think>\nIt is' })
+    expect([reasoning(), text()]).toEqual([' a fox, I think.', 'A fox.'])
+  })
+
+  it('takes reasoning sent in its own field while carrying it on', async () => {
+    fetchMock.mockResolvedValue(stream([delta({ reasoning_content: ' more' }), delta({ content: 'Done.' })]))
+    const { result, text, reasoning } = generate({ reasoning: 'Some', thinking: true })
+    await result
+    // A server that splits the reasoning out itself sends the reply apart from it, so all the text is the reply's.
+    expect([reasoning(), text()]).toEqual([' more', 'Done.'])
+  })
+
   it('names no model when none is chosen, so the server uses the one it has loaded', async () => {
     fetchMock.mockResolvedValue(stream([delta({ content: 'Hi' })]))
     const { result, text } = generate({ model: '' })

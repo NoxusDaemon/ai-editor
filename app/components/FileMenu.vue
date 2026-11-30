@@ -20,6 +20,7 @@ import type { DropdownMenuItem } from '@nuxt/ui'
 
 const vault = useVaultStore()
 const workspace = useWorkspaceStore()
+const openWindow = useOpenWindow()
 
 const exportItems = (ids?: string[]): DropdownMenuItem[] => [
   { label: 'As JSON…', icon: 'i-lucide-file-json', onSelect: () => void vault.exportSessions('json', ids) },
@@ -31,7 +32,8 @@ const items = computed<DropdownMenuItem[][]>(() => {
   return [
     [
       { label: 'New workspace…', icon: 'i-lucide-file-plus', onSelect: () => void vault.create() },
-      { label: 'Open workspace…', icon: 'i-lucide-folder-open', kbds: ['meta', 'o'], onSelect: () => void vault.open() }
+      { label: 'Open workspace…', icon: 'i-lucide-folder-open', kbds: ['meta', 'o'], onSelect: () => void vault.open() },
+      { label: 'New window', icon: 'i-lucide-app-window', kbds: ['meta', 'shift', 'n'], onSelect: () => void openWindow() }
     ],
     [
       { label: 'Import sessions…', icon: 'i-lucide-file-input', onSelect: () => void vault.importFile() },

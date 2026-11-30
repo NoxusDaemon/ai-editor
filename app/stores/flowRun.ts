@@ -340,7 +340,8 @@ export const useFlowRunStore = defineStore('flowRun', () => {
     try {
       const data = await useServices().vault.run(id)
       if (!data) throw new Error('It is no longer in the workspace.')
-      viewed.value[sessionId] = { ...JSON.parse(data) as FlowRun, waitingNodeId: null }
+      // A run copied from another workspace has its own id and session there.
+      viewed.value[sessionId] = { ...JSON.parse(data) as FlowRun, id, sessionId, waitingNodeId: null }
     } catch (error) {
       useServices().dialogs.notify({ title: 'Could not open the run', description: errorMessage(error), color: 'error' })
     }
@@ -371,6 +372,11 @@ export const useFlowRunStore = defineStore('flowRun', () => {
   // A different server may have different embedding models.
   watch(() => settings.server, () => embeddings.clear())
 
+  // Another window showing the workspace saved or deleted a run: list it here too.
+  useVaultStore().onRunsChanged((sessionId) => {
+    if (history.value[sessionId]) void loadHistory(sessionId)
+  })
+
   // Archiving or deleting a session, or opening another file, stops its run.
   watch(() => workspace.openSessions.map(s => s.id), (ids) => {
     const open = new Set(ids)
@@ -397,7 +403,7 @@ export const useFlowRunStore = defineStore('flowRun', () => {
       const data = await useServices().vault.run(latest.id)
       // A run started meanwhile is newer.
       if (!data || runs.value[sessionId]) return
-      runs.value[sessionId] = { ...JSON.parse(data) as FlowRun, waitingNodeId: null }
+      runs.value[sessionId] = { ...JSON.parse(data) as FlowRun, id: latest.id, sessionId, waitingNodeId: null }
     } catch {
       // Not worth a message: the run can still be picked from the list, which reports problems.
     }

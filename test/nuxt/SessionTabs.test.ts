@@ -127,7 +127,7 @@ describe('SessionTabs', () => {
       await tabs()[tab]!.trigger('contextmenu', { clientX: 10, clientY: 10 })
       await flushPromises()
       const items = portalled('[role=menuitem]')
-      expect(items.map(item => item.textContent?.trim())).toEqual(['Rename', 'Duplicate', 'Archive', 'Delete'])
+      expect(items.map(item => item.textContent?.trim())).toEqual(['Rename', 'Duplicate', 'Copy to', 'Move to', 'Archive', 'Delete'])
       items.find(item => item.textContent?.trim() === label)!.click()
       await flushPromises()
     }

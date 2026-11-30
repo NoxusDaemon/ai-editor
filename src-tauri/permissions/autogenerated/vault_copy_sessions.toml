@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vault-copy-sessions"
+description = "Enables the vault_copy_sessions command without any pre-configured scope."
+commands.allow = ["vault_copy_sessions"]
+
+[[permission]]
+identifier = "deny-vault-copy-sessions"
+description = "Denies the vault_copy_sessions command without any pre-configured scope."
+commands.deny = ["vault_copy_sessions"]

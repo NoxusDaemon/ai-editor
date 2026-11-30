@@ -66,6 +66,9 @@ export const useSettingsStore = defineStore('settings', () => {
   const panelWidths = useLocalStorage<Record<string, number>>('ai-editor:panel-widths', {})
   /** The run panel stays open beside the canvas, rather than folding to the edge. */
   const runPanelPinned = useLocalStorage('ai-editor:run-panel-pinned', true)
+  /** A zoomed-in node's settings column (segments, knowledge) is shown, and stays open rather than folding to the edge. */
+  const nodeSettingsOpen = useLocalStorage('ai-editor:node-settings-open', true)
+  const nodeSettingsPinned = useLocalStorage('ai-editor:node-settings-pinned', true)
 
   /**
    * Allows or stops using servers on other computers. Stopping applies at once.
@@ -105,6 +108,8 @@ export const useSettingsStore = defineStore('settings', () => {
     pinnedSidebars,
     panelWidths,
     runPanelPinned,
+    nodeSettingsOpen,
+    nodeSettingsPinned,
     setAllowRemote
   }
 })

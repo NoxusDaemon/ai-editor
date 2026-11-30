@@ -107,6 +107,21 @@
         v-if="node.kind !== 'note' && node.kind !== 'group'"
         :flow="flow"
       />
+      <UTooltip
+        v-if="node.kind === 'segment' || node.kind === 'knowledge'"
+        :text="settings.nodeSettingsOpen ? 'Hide settings' : 'Show settings'"
+      >
+        <UButton
+          :icon="settings.nodeSettingsOpen ? 'i-lucide-panel-right-close' : 'i-lucide-panel-right-open'"
+          color="neutral"
+          variant="ghost"
+          size="sm"
+          :aria-pressed="settings.nodeSettingsOpen"
+          :aria-label="settings.nodeSettingsOpen ? 'Hide settings' : 'Show settings'"
+          data-testid="toggle-node-settings"
+          @click="settings.nodeSettingsOpen = !settings.nodeSettingsOpen"
+        />
+      </UTooltip>
       <UDropdownMenu
         v-if="menu.length"
         :items="menu"
@@ -219,6 +234,7 @@ const emit = defineEmits<{
 
 const workspace = useWorkspaceStore()
 const flowRun = useFlowRunStore()
+const settings = useSettingsStore()
 
 const flow = computed(() => workspace.findFlow(props.sessionId)!)
 const meta = computed(() => NODE_META[props.node.kind])
