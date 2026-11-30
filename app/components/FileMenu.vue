@@ -2,7 +2,7 @@
   <UDropdownMenu
     :items="items"
     :content="{ align: 'end' }"
-    :ui="{ content: 'w-60' }"
+    :ui="{ content: 'w-64' }"
   >
     <UButton
       label="File"
@@ -17,36 +17,33 @@
 
 <script setup lang="ts">
 import type { DropdownMenuItem } from '@nuxt/ui'
-import { basename } from '~/services/files'
 
-const doc = useDocumentStore()
-const settings = useSettingsStore()
+const vault = useVaultStore()
+const workspace = useWorkspaceStore()
+const openWindow = useOpenWindow()
 
-const recentItems = computed<DropdownMenuItem[][]>(() => [
-  settings.recentFiles.map(path => ({
-    label: basename(path),
-    description: path,
-    icon: path.toLowerCase().endsWith('.aienc') ? 'i-lucide-file-lock' : 'i-lucide-file-json',
-    onSelect: () => void doc.openRecent(path)
-  })),
-  [{ label: 'Clear recent files', icon: 'i-lucide-list-x', onSelect: () => doc.forgetRecent() }]
-])
+const exportItems = (ids?: string[]): DropdownMenuItem[] => [
+  { label: 'As JSON…', icon: 'i-lucide-file-json', onSelect: () => void vault.exportSessions('json', ids) },
+  { label: 'Encrypted (.aienc)…', icon: 'i-lucide-file-lock', onSelect: () => void vault.exportSessions('encrypted', ids) }
+]
 
-const items = computed<DropdownMenuItem[][]>(() => [
-  [
-    { label: 'New workspace', icon: 'i-lucide-file-plus', onSelect: () => void doc.newWorkspace() },
-    { label: 'Open…', icon: 'i-lucide-folder-open', kbds: ['meta', 'o'], onSelect: () => void doc.open() },
-    {
-      label: 'Open recent',
-      icon: 'i-lucide-history',
-      disabled: settings.recentFiles.length === 0,
-      children: recentItems.value
-    }
-  ],
-  [
-    { label: 'Save', icon: 'i-lucide-save', kbds: ['meta', 's'], onSelect: () => void doc.save() },
-    { label: 'Save as JSON…', icon: 'i-lucide-file-json', kbds: ['meta', 'shift', 's'], onSelect: () => void doc.saveAs('json') },
-    { label: 'Save encrypted…', icon: 'i-lucide-file-lock', onSelect: () => void doc.saveAs('encrypted') }
+const items = computed<DropdownMenuItem[][]>(() => {
+  const closed = !vault.isOpen
+  return [
+    [
+      { label: 'New workspace…', icon: 'i-lucide-file-plus', onSelect: () => void vault.create() },
+      { label: 'Open workspace…', icon: 'i-lucide-folder-open', kbds: ['meta', 'o'], onSelect: () => void vault.open() },
+      { label: 'New window', icon: 'i-lucide-app-window', kbds: ['meta', 'shift', 'n'], onSelect: () => void openWindow() }
+    ],
+    [
+      { label: 'Import sessions…', icon: 'i-lucide-file-input', onSelect: () => void vault.importFile() },
+      { label: 'Export this session', icon: 'i-lucide-file-output', disabled: closed, children: exportItems([workspace.activeId]) },
+      { label: 'Export all sessions', icon: 'i-lucide-files', disabled: closed, children: exportItems() }
+    ],
+    [
+      { label: 'Change password…', icon: 'i-lucide-key-round', disabled: closed, onSelect: () => void vault.changePassword() },
+      { label: 'Close workspace', icon: 'i-lucide-lock', disabled: closed, onSelect: () => void vault.close() }
+    ]
   ]
-])
+})
 </script>

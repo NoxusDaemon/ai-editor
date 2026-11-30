@@ -2,7 +2,7 @@
   <UModal
     :title="title"
     :description="description"
-    :ui="{ footer: 'justify-end' }"
+    :ui="{ title: 'break-words', description: 'max-h-[40vh] overflow-y-auto break-words whitespace-pre-wrap', footer: 'justify-end' }"
   >
     <template #footer>
       <UButton

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vault-resume"
+description = "Enables the vault_resume command without any pre-configured scope."
+commands.allow = ["vault_resume"]
+
+[[permission]]
+identifier = "deny-vault-resume"
+description = "Denies the vault_resume command without any pre-configured scope."
+commands.deny = ["vault_resume"]

@@ -3,7 +3,7 @@
     :title="title"
     :description="description"
     :dismissible="!pending"
-    :ui="{ footer: 'justify-end' }"
+    :ui="{ title: 'break-words', description: 'max-h-[40vh] overflow-y-auto break-words whitespace-pre-wrap', footer: 'justify-end' }"
   >
     <template #body>
       <form
@@ -13,7 +13,8 @@
       >
         <UFormField
           label="Password"
-          :help="confirm ? 'Use at least 8 characters. Lost passwords cannot be recovered.' : undefined"
+          :help="confirm ? `Use at least ${minLength} characters. Lost passwords cannot be recovered.` : undefined"
+          :error="tooShort"
         >
           <UInput
             ref="passwordInput"
@@ -93,12 +94,15 @@ const props = withDefaults(defineProps<{
   submitLabel?: string
   /** Ask twice and require a match (when choosing a new password). */
   confirm?: boolean
+  /** Shortest password accepted. */
+  minLength?: number
   /** Return `false` to report a wrong password and keep the dialog open. */
   verify?: (password: string) => Promise<boolean>
 }>(), {
   description: undefined,
   submitLabel: 'Continue',
   confirm: false,
+  minLength: 1,
   verify: undefined
 })
 
@@ -115,8 +119,11 @@ const error = ref<string | null>(null)
 const mismatch = computed(() =>
   props.confirm && repeat.value !== '' && repeat.value !== password.value ? 'Passwords do not match' : undefined)
 
+const tooShort = computed(() =>
+  props.confirm && password.value !== '' && password.value.length < props.minLength ? `At least ${props.minLength} characters` : undefined)
+
 const canSubmit = computed(() =>
-  password.value !== '' && !pending.value && (!props.confirm || repeat.value === password.value))
+  password.value.length >= Math.max(1, props.minLength) && !pending.value && (!props.confirm || repeat.value === password.value))
 
 watch(password, () => {
   error.value = null

@@ -1,0 +1,21 @@
+{
+  "recommendations": [
+    "Vue.volar",
+    "dbaeumer.vscode-eslint",
+    "bradlc.vscode-tailwindcss",
+    "vitest.explorer",
+    "EditorConfig.EditorConfig",
+    "rust-lang.rust-analyzer",
+    "tamasfe.even-better-toml",
+    "tauri-apps.tauri-vscode",
+    // Native debuggers for the Rust side: cpptools on Windows (MSVC), CodeLLDB on macOS and Linux.
+    "ms-vscode.cpptools",
+    "vadimcn.vscode-lldb"
+  ],
+  "unwantedRecommendations": [
+    // ESLint's stylistic rules are the formatter; Prettier would fight them.
+    "esbenp.prettier-vscode",
+    // Replaced by Vue - Official (Vue.volar) and conflicts with it.
+    "octref.vetur"
+  ]
+}

@@ -1,0 +1,119 @@
+{
+  // Terminal > Run Task. Ctrl+Shift+B runs `tauri: dev`.
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "tauri: dev",
+      "detail": "Desktop app with hot reload (bun run dev)",
+      "type": "shell",
+      "command": "bun",
+      "args": ["run", "dev"],
+      "isBackground": true,
+      "problemMatcher": {
+        "base": "$rustc",
+        "fileLocation": ["autoDetect", "${workspaceFolder}/src-tauri"],
+        // Each Rust rebuild replaces the previous build's problems.
+        "background": {
+          "activeBegins": true,
+          "beginsPattern": "Running DevCommand|Rebuilding application",
+          "endsPattern": "Running `target|could not compile"
+        }
+      },
+      "group": { "kind": "build", "isDefault": true }
+    },
+    {
+      "label": "tauri: build",
+      "detail": "Desktop installers in src-tauri/target/release/bundle (bun run build)",
+      "type": "shell",
+      "command": "bun",
+      "args": ["run", "build"],
+      "problemMatcher": {
+        "base": "$rustc",
+        "fileLocation": ["autoDetect", "${workspaceFolder}/src-tauri"]
+      },
+      "group": "build"
+    },
+    {
+      "label": "test",
+      "detail": "Unit and component tests (bun run test)",
+      "type": "shell",
+      "command": "bun",
+      "args": ["run", "test"],
+      "problemMatcher": [],
+      "group": { "kind": "test", "isDefault": true }
+    },
+    {
+      "label": "lint",
+      "detail": "ESLint (bun run lint)",
+      "type": "shell",
+      "command": "bun",
+      "args": ["run", "lint"],
+      "problemMatcher": "$eslint-stylish"
+    },
+    {
+      "label": "typecheck",
+      "detail": "vue-tsc over the app and tests (bun run typecheck)",
+      "type": "shell",
+      "command": "bun",
+      "args": ["run", "typecheck"],
+      "problemMatcher": "$tsc"
+    },
+    {
+      "label": "check",
+      "detail": "Lint, typecheck and test (bun run check)",
+      "type": "shell",
+      "command": "bun",
+      "args": ["run", "check"],
+      "problemMatcher": ["$eslint-stylish", "$tsc"]
+    },
+    {
+      "label": "cargo: clippy",
+      "detail": "Clippy as CI runs it, warnings as errors",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["clippy", "--manifest-path", "src-tauri/Cargo.toml", "--all-targets", "--", "-D", "warnings"],
+      "problemMatcher": {
+        "base": "$rustc",
+        "fileLocation": ["autoDetect", "${workspaceFolder}/src-tauri"]
+      }
+    },
+
+    // Used by the debug configurations in launch.json.
+    {
+      "label": "debug: prepare",
+      "dependsOn": ["cargo: build", "nuxt: dev"],
+      "hide": true
+    },
+    {
+      // Same flags that `tauri dev` passes to cargo.
+      "label": "cargo: build",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["build", "--manifest-path", "src-tauri/Cargo.toml", "--no-default-features"],
+      "problemMatcher": {
+        "base": "$rustc",
+        "fileLocation": ["autoDetect", "${workspaceFolder}/src-tauri"]
+      },
+      "presentation": { "reveal": "silent" }
+    },
+    {
+      // The dev server the debug build loads, with hot reload. It keeps running
+      // between debug sessions; starting it takes port 3000 over from `bun run dev`.
+      "label": "nuxt: dev",
+      "type": "shell",
+      "command": "bun",
+      "args": ["run", "frontend:dev"],
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "nuxt",
+        // Never matches: only the ready signal below matters.
+        "pattern": { "regexp": "a^" },
+        "background": {
+          "activeBegins": true,
+          "beginsPattern": "Starting Nuxt",
+          "endsPattern": "Ready in|Nitro server built"
+        }
+      }
+    }
+  ]
+}

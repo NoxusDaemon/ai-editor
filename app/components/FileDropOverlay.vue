@@ -18,7 +18,7 @@
           Drop to open
         </p>
         <p class="text-sm text-muted">
-          AI Editor workspace (.json) or encrypted workspace (.aienc)
+          A workspace (.aivault) to open it, or an exported file (.json, .aienc) to import its sessions
         </p>
       </div>
     </div>

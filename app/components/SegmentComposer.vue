@@ -13,7 +13,7 @@
             variant="outline"
             :aria-label="`Add ${BLOCK_META[type].label} block`"
             :data-testid="`add-${type}`"
-            @click="workspace.addBlock(session.id, type)"
+            @click="workspace.addBlock(sessionId, segment.id, type)"
           >
             <span class="hidden md:inline">{{ BLOCK_META[type].label }}</span>
           </UButton>
@@ -28,13 +28,21 @@
           :title="run?.error"
         >{{ statusText }}</span>
 
-        <ModelSelect
-          :model-value="session.model"
-          @update:model-value="model => workspace.setModel(session.id, model)"
-        />
-
         <UTooltip
-          :text="running ? 'Stop generating' : 'Generate a reply'"
+          v-if="!running && regenerateFrom"
+          text="Regenerate the last reply: think and write a new one; this one is kept as an earlier version"
+        >
+          <UButton
+            label="Regenerate"
+            icon="i-lucide-refresh-cw"
+            color="neutral"
+            variant="ghost"
+            data-testid="composer-regenerate"
+            @click="regenerate"
+          />
+        </UTooltip>
+        <UTooltip
+          :text="running ? 'Stop generating' : continuing ? 'Carry on the last reply from where it ends. Add an assistant block for a new reply.' : 'Try this segment on its own: streams a reply into its last assistant block, or a new one'"
           :kbds="['meta', 'enter']"
         >
           <UButton
@@ -44,14 +52,15 @@
             color="error"
             variant="soft"
             data-testid="stop"
-            @click="generation.stop(session.id)"
+            @click="generation.stop(segment.id)"
           />
           <UButton
             v-else
-            label="Send"
-            icon="i-lucide-send-horizontal"
+            :label="continuing ? 'Continue' : 'Send'"
+            :icon="continuing ? 'i-lucide-text-cursor-input' : 'i-lucide-send-horizontal'"
+            variant="soft"
             data-testid="send"
-            @click="generation.send(session.id)"
+            @click="generation.send(sessionId, segment.id)"
           />
         </UTooltip>
       </div>
@@ -60,16 +69,34 @@
 </template>
 
 <script setup lang="ts">
-import type { Session } from '~/lib/workspace'
+import type { SegmentNode } from '~/lib/flow/types'
+import { planGeneration, type ContinueFrom } from '~/lib/workspace'
 import { BLOCK_META, BLOCK_TYPES } from '~/utils/blocks'
 
-const props = defineProps<{ session: Session }>()
+const props = defineProps<{
+  sessionId: string
+  segment: SegmentNode
+}>()
 
 const workspace = useWorkspaceStore()
 const generation = useGenerationStore()
 
-const run = computed(() => generation.runs[props.session.id])
+const run = computed(() => generation.runs[props.segment.id])
 const running = computed(() => run.value?.status === 'running')
+const plan = computed(() => planGeneration(props.segment.blocks))
+/** Send carries on the reply in the last assistant block. */
+const continuing = computed(() => plan.value.prefill.trim() !== '')
+/** Regenerate writes the last reply again, as its block's Regenerate does: only once it has text or thinking. */
+const regenerateFrom = computed((): ContinueFrom | null => {
+  const id = plan.value.targetBlockId
+  const target = props.segment.blocks.find(block => block.id === id)
+  if (target?.kind !== 'message' || (!target.content.trim() && !target.reasoning?.trim())) return null
+  return { blockId: target.id, reasoning: '' }
+})
+
+function regenerate() {
+  if (regenerateFrom.value) void generation.send(props.sessionId, props.segment.id, regenerateFrom.value)
+}
 
 const statusText = computed(() => {
   const current = run.value

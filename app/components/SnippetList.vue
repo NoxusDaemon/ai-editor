@@ -4,59 +4,93 @@
     class="flex flex-wrap items-center gap-1.5"
     data-testid="snippet-list"
   >
-    <li
+    <UContextMenu
       v-for="item in items"
       :key="item.id"
-      :class="item.kind === 'section' ? 'basis-full pt-1.5 first:pt-0' : 'max-w-full'"
-      data-snippet-item
+      :items="menuFor?.(item) ?? []"
+      :disabled="!menuFor || editingId === item.id"
     >
-      <input
-        v-if="editingId === item.id"
-        v-model="draft"
-        v-select-on-mount
-        class="max-w-full rounded-md bg-elevated px-2 py-1 text-sm text-highlighted outline-none ring-1 ring-primary"
-        :size="Math.max(12, draft.length + 1)"
-        :placeholder="item.kind === 'section' ? 'Section name' : undefined"
-        :aria-label="item.kind === 'section' ? 'Section name' : 'Snippet text'"
-        data-testid="snippet-input"
-        @keydown.enter.prevent="commit"
-        @keydown.esc.prevent="cancel"
-        @blur="commit"
+      <li
+        :class="item.kind === 'section' ? 'basis-full pt-1.5 first:pt-0' : 'max-w-full'"
+        data-snippet-item
       >
-      <div
-        v-else-if="item.kind === 'section'"
-        class="group/section flex items-center gap-1.5"
-        :class="{ 'cursor-grab active:cursor-grabbing': arranging }"
-        data-testid="snippet-section"
-        @dblclick="startEdit(item)"
-      >
-        <UIcon
-          v-if="arranging"
-          name="i-lucide-grip-vertical"
-          class="size-3.5 shrink-0 text-dimmed"
-        />
-        <span class="truncate text-xs font-semibold tracking-wide text-muted uppercase">{{ item.title }}</span>
-        <span class="min-w-4 flex-1 border-t border-default" />
-        <div class="flex opacity-0 group-hover/section:opacity-100 focus-within:opacity-100">
+        <input
+          v-if="editingId === item.id"
+          v-model="draft"
+          v-select-on-mount
+          class="max-w-full rounded-md bg-elevated px-2 py-1 text-sm text-highlighted outline-none ring-1 ring-primary"
+          :size="Math.max(12, draft.length + 1)"
+          :placeholder="item.kind === 'section' ? 'Section name' : undefined"
+          :aria-label="item.kind === 'section' ? 'Section name' : 'Snippet text'"
+          data-testid="snippet-input"
+          @keydown.enter.prevent="commit"
+          @keydown.esc.prevent="cancel"
+          @blur="commit"
+        >
+        <div
+          v-else-if="item.kind === 'section'"
+          class="group/section flex items-center gap-1.5"
+          :class="{ 'cursor-grab active:cursor-grabbing': arranging }"
+          data-testid="snippet-section"
+          @dblclick="startEdit(item)"
+        >
+          <UIcon
+            v-if="arranging"
+            name="i-lucide-grip-vertical"
+            class="size-3.5 shrink-0 text-dimmed"
+          />
+          <span class="truncate text-xs font-semibold tracking-wide text-muted uppercase">{{ item.title }}</span>
+          <span class="min-w-4 flex-1 border-t border-default" />
+          <div class="flex opacity-0 group-hover/section:opacity-100 focus-within:opacity-100">
+            <button
+              type="button"
+              class="rounded p-0.5 text-dimmed hover:text-highlighted"
+              :aria-label="`Add a snippet to ${item.title}`"
+              :title="`Add a snippet to ${item.title}`"
+              @click="addSnippet(item.id)"
+              @dblclick.stop
+            >
+              <UIcon
+                name="i-lucide-plus"
+                class="block size-3.5"
+              />
+            </button>
+            <button
+              type="button"
+              class="rounded p-0.5 text-dimmed hover:text-error"
+              aria-label="Remove section heading"
+              title="Remove heading (keeps its snippets)"
+              @click="remove(item.id)"
+              @dblclick.stop
+            >
+              <UIcon
+                name="i-lucide-x"
+                class="block size-3.5"
+              />
+            </button>
+          </div>
+        </div>
+        <span
+          v-else
+          :draggable="!arranging"
+          :title="item.text"
+          class="group/chip inline-flex max-w-full cursor-grab items-center gap-1 rounded-md border bg-elevated py-1 ps-2 pe-1 text-sm hover:border-accented active:cursor-grabbing"
+          :class="arranging ? 'border-dashed border-accented' : 'border-default'"
+          data-testid="snippet"
+          @dragstart="onDragStart($event, item.text)"
+          @dblclick="startEdit(item)"
+        >
+          <UIcon
+            v-if="arranging"
+            name="i-lucide-grip-vertical"
+            class="-ms-1 size-3.5 shrink-0 text-dimmed"
+          />
+          <span class="min-w-0 max-w-72 truncate">{{ item.text }}</span>
           <button
             type="button"
-            class="rounded p-0.5 text-dimmed hover:text-highlighted"
-            :aria-label="`Add a snippet to ${item.title}`"
-            :title="`Add a snippet to ${item.title}`"
-            @click="addSnippet(item.id)"
-            @dblclick.stop
-          >
-            <UIcon
-              name="i-lucide-plus"
-              class="block size-3.5"
-            />
-          </button>
-          <button
-            type="button"
-            class="rounded p-0.5 text-dimmed hover:text-error"
-            aria-label="Remove section heading"
-            title="Remove heading (keeps its snippets)"
-            @click="remove(item.id)"
+            class="rounded p-0.5 text-dimmed opacity-0 group-hover/chip:opacity-100 hover:text-error focus-visible:opacity-100"
+            aria-label="Remove snippet"
+            @click.stop="remove(item.id)"
             @dblclick.stop
           >
             <UIcon
@@ -64,38 +98,9 @@
               class="block size-3.5"
             />
           </button>
-        </div>
-      </div>
-      <span
-        v-else
-        :draggable="!arranging"
-        :title="item.text"
-        class="group/chip inline-flex max-w-full cursor-grab items-center gap-1 rounded-md border bg-elevated py-1 ps-2 pe-1 text-sm hover:border-accented active:cursor-grabbing"
-        :class="arranging ? 'border-dashed border-accented' : 'border-default'"
-        data-testid="snippet"
-        @dragstart="onDragStart($event, item.text)"
-        @dblclick="startEdit(item)"
-      >
-        <UIcon
-          v-if="arranging"
-          name="i-lucide-grip-vertical"
-          class="-ms-1 size-3.5 shrink-0 text-dimmed"
-        />
-        <span class="min-w-0 max-w-72 truncate">{{ item.text }}</span>
-        <button
-          type="button"
-          class="rounded p-0.5 text-dimmed opacity-0 group-hover/chip:opacity-100 hover:text-error focus-visible:opacity-100"
-          aria-label="Remove snippet"
-          @click.stop="remove(item.id)"
-          @dblclick.stop
-        >
-          <UIcon
-            name="i-lucide-x"
-            class="block size-3.5"
-          />
-        </button>
-      </span>
-    </li>
+        </span>
+      </li>
+    </UContextMenu>
     <li class="flex flex-wrap items-center gap-1.5">
       <UButton
         icon="i-lucide-plus"
@@ -120,6 +125,7 @@
 </template>
 
 <script setup lang="ts">
+import type { ContextMenuItem } from '@nuxt/ui'
 import { insertNodeAt, removeNode, useSortable } from '@vueuse/integrations/useSortable'
 import { createSection, createSnippet, moveItem, type SnippetItem } from '~/lib/workspace'
 import { vSelectOnMount } from '~/utils/directives'
@@ -130,6 +136,8 @@ const items = defineModel<SnippetItem[]>('items', { required: true })
 const props = defineProps<{
   /** Dragging reorders items instead of carrying their text into a prompt. */
   arranging?: boolean
+  /** A right-click menu for an item, e.g. to copy it to another workspace. */
+  menuFor?: (item: SnippetItem) => ContextMenuItem[] | ContextMenuItem[][]
 }>()
 
 const list = useTemplateRef('list')

@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window. File access is limited to files the user picks in an open/save dialog (remembered across restarts for recent files); saves replace the file atomically through the app's write_file_atomic command, which checks the same scope. Clipboard access is for text copied from the app: copies from encrypted workspaces are written as secrets, and on quit the clipboard is cleared if it still holds such text.",
+  "description": "Every app window: the first (main) and those opened later (window-N), all in one process. File access is limited to files the user picks in an open/save dialog or drops on a window during this launch; nothing is remembered across restarts. Workspaces are SQLCipher databases reached only through the app's typed vault commands; a workspace one window has unlocked can be shown in another window, and sessions and snippets copied between open workspaces. Exports are written atomically through write_file_atomic, which checks the same scope. window_open opens another app window and nothing else. local_http_send reaches only OpenAI-compatible model, chat and embeddings endpoints over plain HTTP on this computer, so local model servers needn't allow other origins (CORS). Clipboard access is for text copied from the app: copies are written as secrets, and on quit the clipboard is cleared if it still holds such text.",
   "windows": [
-    "main"
+    "main",
+    "window-*"
   ],
   "permissions": [
     "core:default",
@@ -13,6 +14,24 @@
     "dialog:allow-save",
     "fs:allow-read-file",
     "allow-write-file-atomic",
+    "allow-vault-probe",
+    "allow-vault-watch",
+    "allow-vault-create",
+    "allow-vault-open",
+    "allow-vault-attach",
+    "allow-vault-resume",
+    "allow-vault-close",
+    "allow-vault-write",
+    "allow-vault-others",
+    "allow-vault-copy-sessions",
+    "allow-vault-peek-meta",
+    "allow-vault-write-to",
+    "allow-vault-runs",
+    "allow-vault-run",
+    "allow-vault-change-password",
+    "allow-window-open",
+    "allow-local-http-send",
+    "allow-local-http-cancel",
     "clipboard-manager:allow-read-text",
     "clipboard-manager:allow-write-secret",
     "clipboard-manager:allow-clear"

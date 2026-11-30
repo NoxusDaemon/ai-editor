@@ -1,0 +1,11 @@
+[package]
+name = "sqlcipher-tomcrypt"
+version = "0.1.0"
+description = "Builds SQLCipher with its LibTomCrypt provider, so no OpenSSL (or Perl to build it) is needed"
+license = "GPL-3.0-only"
+edition = "2024"
+publish = false
+
+[build-dependencies]
+cc = "1"
+sqlcipher-src = "=420.0.0"
